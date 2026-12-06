@@ -80,6 +80,17 @@ gchar* wintc_query_mime_for_file(
 
             break;
 
+        case 5: // No permission to read file
+            g_set_error(
+                out_error,
+                G_FILE_ERROR,
+                G_FILE_ERROR_ACCES,
+                "%s is not accessible.\n\nAccess is denied.",
+                filepath
+            );
+
+            break;
+
         default:
             g_set_error(
                 out_error,
