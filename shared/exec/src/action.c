@@ -12,6 +12,10 @@ gboolean launch_exo_fm(
     const gchar* target,
     GError**     error
 );
+static gboolean launch_explorer(
+    const gchar* target,
+    GError**     error
+);
 
 //
 // PUBLIC FUNCTIONS
@@ -23,12 +27,10 @@ gboolean wintc_launch_action(
 {
     switch (action_id)
     {
+        // NOTE: My Documents is the user's home folder
+        //
         case WINTC_ACTION_MYDOCS:
-            return
-                launch_exo_fm(
-                    g_get_user_special_dir(G_USER_DIRECTORY_DOCUMENTS),
-                    error
-                );
+            return launch_explorer(g_get_home_dir(), error);
 
         case WINTC_ACTION_MYPICS:
             return
@@ -44,13 +46,14 @@ gboolean wintc_launch_action(
                     error
                 );
 
-        // TODO: There isn't really a good option for this at the moment, maybe if we
-        //       implement an Explorer replica we can have it open a view of disks
+        // My Computer is the drives view in our Explorer
+        //
+        // NOTE: Same GUID as WINTC_SH_GUID_DRIVES in shcommon
         //
         case WINTC_ACTION_MYCOMP:
             return
-                launch_exo_fm(
-                    "/",
+                launch_explorer(
+                    "::{170f6110-d099-4fca-9307-fc1dc43eb71b}",
                     error
                 );
 
@@ -124,6 +127,38 @@ gboolean launch_exo_fm(
     ret = wintc_launch_command(cmdline, error);
 
     g_free(cmdline);
+
+    return ret;
+}
+
+static gboolean launch_explorer(
+    const gchar* target,
+    GError**     error
+)
+{
+    // Prefer our own Explorer, fall back to whatever file manager the user
+    // picked if it isn't installed
+    //
+    gchar*   cmdline;
+    gchar*   path_explorer = g_find_program_in_path("explorer");
+    gchar*   quoted        = g_shell_quote(target);
+    gboolean ret;
+
+    if (path_explorer)
+    {
+        cmdline = g_strdup_printf("explorer %s", quoted);
+    }
+    else
+    {
+        cmdline =
+            g_strdup_printf("exo-open --launch FileManager %s", quoted);
+    }
+
+    ret = wintc_launch_command(cmdline, error);
+
+    g_free(cmdline);
+    g_free(path_explorer);
+    g_free(quoted);
 
     return ret;
 }

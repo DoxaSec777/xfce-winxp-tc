@@ -42,11 +42,11 @@ const gchar* wintc_sh_get_place_path(
                     );
                 break;
 
+            // NOTE: My Documents is the user's home, that's where their stuff
+            //       lives on Linux (~/Documents is just a subfolder of it)
+            //
             case WINTC_SH_PLACE_DOCUMENTS:
-                path =
-                    use_file_uri(
-                        g_get_user_special_dir(G_USER_DIRECTORY_DOCUMENTS)
-                    );
+                path = use_file_uri(g_get_home_dir());
                 break;
 
             case WINTC_SH_PLACE_MUSIC:
