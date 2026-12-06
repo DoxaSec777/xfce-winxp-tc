@@ -1,5 +1,6 @@
 #include <gio/gio.h>
 #include <glib.h>
+#include <string.h>
 #include <wintc/comgtk.h>
 #include <wintc/exec.h>
 #include <wintc/shcommon.h>
@@ -168,6 +169,13 @@ static guint wintc_sh_view_fs_get_contextual_hash(
     WinTCShViewFS* view_fs,
     const gchar*   path
 );
+static gboolean wintc_sh_view_fs_is_hidden(
+    WinTCShViewFS* view_fs,
+    const gchar*   name
+);
+static void wintc_sh_view_fs_load_hidden(
+    WinTCShViewFS* view_fs
+);
 static WinTCShextViewItem* wintc_sh_view_fs_get_view_item(
     WinTCShViewFS* view_fs,
     guint          item_hash
@@ -199,6 +207,22 @@ static void action_open_with(
     gpointer       user_data
 );
 static void action_paste(
+    GSimpleAction* action,
+    GVariant*      parameter,
+    gpointer       user_data
+);
+
+static void action_rename(
+    GSimpleAction* action,
+    GVariant*      parameter,
+    gpointer       user_data
+);
+static void action_transfer(
+    GSimpleAction* action,
+    GVariant*      parameter,
+    gpointer       user_data
+);
+static void action_create_shortcut(
     GSimpleAction* action,
     GVariant*      parameter,
     gpointer       user_data
@@ -266,6 +290,34 @@ static GActionEntry S_FS_ACTIONS[] = {
         .parameter_type = NULL,
         .state          = NULL,
         .change_state   = NULL
+    },
+    {
+        .name           = "rename",
+        .activate       = action_rename,
+        .parameter_type = NULL,
+        .state          = NULL,
+        .change_state   = NULL
+    },
+    {
+        .name           = "copy-to",
+        .activate       = action_transfer,
+        .parameter_type = NULL,
+        .state          = NULL,
+        .change_state   = NULL
+    },
+    {
+        .name           = "move-to",
+        .activate       = action_transfer,
+        .parameter_type = NULL,
+        .state          = NULL,
+        .change_state   = NULL
+    },
+    {
+        .name           = "create-shortcut",
+        .activate       = action_create_shortcut,
+        .parameter_type = NULL,
+        .state          = NULL,
+        .change_state   = NULL
     }
 };
 
@@ -292,6 +344,7 @@ struct _WinTCShViewFS
 
     GFileMonitor* fs_monitor;
     GHashTable*   fs_map_entries;
+    GHashTable*   fs_map_hidden;
 
     WinTCShFSClipboard* fs_clipboard;
     WinTCShextHost*     shext_host;
@@ -466,6 +519,8 @@ static void wintc_sh_view_fs_finalize(
     g_free(view_fs->path);
     g_free(view_fs->custom_icon);
     g_free(view_fs->custom_name);
+
+    g_clear_pointer(&(view_fs->fs_map_hidden), g_hash_table_destroy);
 
     (G_OBJECT_CLASS(wintc_sh_view_fs_parent_class))->finalize(object);
 }
@@ -856,6 +911,23 @@ static GActionGroup* wintc_sh_view_fs_get_actions(
         wnd
     );
 
+    static const gchar* s_selection_actions[] = {
+        "rename", "copy-to", "move-to", "create-shortcut"
+    };
+
+    for (gsize i = 0; i < G_N_ELEMENTS(s_selection_actions); i++)
+    {
+        g_simple_action_set_enabled(
+            G_SIMPLE_ACTION(
+                g_action_map_lookup_action(
+                    G_ACTION_MAP(actions),
+                    s_selection_actions[i]
+                )
+            ),
+            FALSE
+        );
+    }
+
     // Bind paste to clipboard
     //
     GAction* action_paste =
@@ -1067,7 +1139,7 @@ static void wintc_sh_view_fs_get_path(
 }
 
 static GMenuModel* wintc_sh_view_fs_get_suggested_actions(
-    WINTC_UNUSED(WinTCIShextView* view),
+    WinTCIShextView* view,
     guint item_hash
 )
 {
@@ -1095,6 +1167,81 @@ static GMenuModel* wintc_sh_view_fs_get_suggested_actions(
         "menu", &menu,
         NULL
     );
+
+    WinTCShViewFS* view_fs = WINTC_SH_VIEW_FS(view);
+    GMenu* other_places = G_MENU(gtk_builder_get_object(builder, "other-places"));
+
+    // The first link leads up a level: to the parent folder, or to
+    // My Computer when this is the root of a drive.
+    //
+    if (view_fs->parent_path)
+    {
+        gchar*       name      = NULL;
+        GIcon*       icon      = NULL;
+        const gchar* icon_name = "folder";
+
+        gboolean is_mount = wintc_sh_drive_monitor_get_path_mount_info(
+            wintc_sh_drive_monitor_get(view_fs->shext_host),
+            view_fs->parent_path,
+            &icon,
+            &name
+        );
+
+        if (is_mount)
+        {
+            icon_name = "drive-harddisk";
+            if (G_IS_THEMED_ICON(icon))
+            {
+                const gchar* const* names =
+                    g_themed_icon_get_names(G_THEMED_ICON(icon));
+
+                if (names && names[0])
+                {
+                    icon_name = names[0];
+                }
+            }
+        }
+
+        if (!name)
+        {
+            name = g_filename_display_basename(view_fs->parent_path);
+        }
+
+        GMenuItem* parent = g_menu_item_new(name, NULL);
+
+        g_menu_item_set_attribute(parent, "icon", "s", icon_name);
+        g_menu_item_set_attribute(parent, "task-action", "s", "win.nav-up");
+        g_menu_prepend_item(other_places, parent);
+
+        g_object_unref(parent);
+        g_clear_object(&icon);
+        g_free(name);
+    }
+    else
+    {
+        GMenuModel* places = G_MENU_MODEL(other_places);
+        gint        count  = g_menu_model_get_n_items(places);
+
+        for (gint i = 1; i < count; i++)
+        {
+            gchar* place = NULL;
+            g_menu_model_get_item_attribute(places, i, "place", "s", &place);
+            gboolean is_computer = g_strcmp0(place, "drives") == 0;
+            g_free(place);
+
+            if (!is_computer)
+            {
+                continue;
+            }
+
+            GMenuItem* computer = g_menu_item_new_from_model(places, i);
+
+            g_menu_remove(other_places, i);
+            g_menu_prepend_item(other_places, computer);
+            g_object_unref(computer);
+            break;
+        }
+    }
 
     g_object_ref(menu);
 
@@ -1152,6 +1299,8 @@ static void wintc_sh_view_fs_refresh_items(
             NULL
         );
 
+    wintc_sh_view_fs_load_hidden(view_fs);
+
     // Spawn file monitor if needed
     //
     if (!view_fs->fs_monitor)
@@ -1193,6 +1342,12 @@ static void wintc_sh_view_fs_refresh_items(
 
     for (GList* iter = entries; iter; iter = iter->next)
     {
+        if (wintc_sh_view_fs_is_hidden(view_fs, (gchar*) iter->data))
+        {
+            g_clear_pointer(&(iter->data), g_free);
+            continue;
+        }
+
         GFile*              file;
         GIcon*              icon = NULL;
         gboolean            is_dir;
@@ -1300,6 +1455,23 @@ static void wintc_sh_view_fs_update_actions(
         g_hash_table_lookup(view_fs->map_actions_to_targets, actions);
 
     WINTC_SH_UPDATE_VW_ACTIONS_GROUP(ctx, items);
+
+    g_simple_action_set_enabled(
+        G_SIMPLE_ACTION(g_action_map_lookup_action(G_ACTION_MAP(actions), "rename")),
+        items && !items->next
+    );
+    g_simple_action_set_enabled(
+        G_SIMPLE_ACTION(g_action_map_lookup_action(G_ACTION_MAP(actions), "copy-to")),
+        items != NULL
+    );
+    g_simple_action_set_enabled(
+        G_SIMPLE_ACTION(g_action_map_lookup_action(G_ACTION_MAP(actions), "move-to")),
+        items != NULL
+    );
+    g_simple_action_set_enabled(
+        G_SIMPLE_ACTION(g_action_map_lookup_action(G_ACTION_MAP(actions), "create-shortcut")),
+        items != NULL
+    );
 }
 
 //
@@ -1532,6 +1704,58 @@ static GList* wintc_sh_view_fs_convert_list_hashes(
     }
 
     return g_list_reverse(list_paths);
+}
+
+static gboolean wintc_sh_view_fs_is_hidden(
+    WinTCShViewFS* view_fs,
+    const gchar*   name
+)
+{
+    // XP doesn't show hidden files by default - on Linux they are dotfiles
+    // plus whatever the folder's .hidden file lists (same as GIO)
+    //
+    if (!name || name[0] == '.')
+    {
+        return TRUE;
+    }
+
+    return view_fs->fs_map_hidden &&
+           g_hash_table_contains(view_fs->fs_map_hidden, name);
+}
+
+static void wintc_sh_view_fs_load_hidden(
+    WinTCShViewFS* view_fs
+)
+{
+    gchar* contents    = NULL;
+    gchar* hidden_path =
+        g_build_filename(view_fs->path, ".hidden", NULL);
+
+    g_clear_pointer(&(view_fs->fs_map_hidden), g_hash_table_destroy);
+
+    if (g_file_get_contents(hidden_path, &contents, NULL, NULL))
+    {
+        gchar** lines = g_strsplit(contents, "\n", -1);
+
+        view_fs->fs_map_hidden =
+            g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+
+        for (gchar** line = lines; *line; line++)
+        {
+            if (**line)
+            {
+                g_hash_table_add(
+                    view_fs->fs_map_hidden,
+                    g_strdup(*line)
+                );
+            }
+        }
+
+        g_strfreev(lines);
+        g_free(contents);
+    }
+
+    g_free(hidden_path);
 }
 
 static guint wintc_sh_view_fs_get_contextual_hash(
@@ -1814,6 +2038,254 @@ static void action_paste(
     }
 }
 
+static void action_rename(
+    WINTC_UNUSED(GSimpleAction* action),
+    WINTC_UNUSED(GVariant*      parameter),
+    gpointer                    user_data
+)
+{
+    WinTCShViewActions* ctx = user_data;
+    if (!ctx->targets || ctx->targets->next)
+    {
+        return;
+    }
+
+    WinTCShViewFS* view_fs = WINTC_SH_VIEW_FS(ctx->view);
+    WinTCShextViewItem* item = wintc_sh_view_fs_get_view_item(
+        view_fs, GPOINTER_TO_UINT(ctx->targets->data)
+    );
+    if (!item)
+    {
+        return;
+    }
+
+    // A modal dialog can process view updates. Keep owned objects instead
+    // of referring to the action context or selection after gtk_dialog_run.
+    //
+    GFile* dir  = g_file_new_for_path(view_fs->path);
+    GFile* file = g_file_get_child(dir, item->display_name);
+    GError* error = NULL;
+    GFileInfo* info = g_file_query_info(
+        file, G_FILE_ATTRIBUTE_STANDARD_EDIT_NAME,
+        G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, NULL, &error
+    );
+    if (!info)
+    {
+        wintc_display_error_and_clear(&error, ctx->wnd);
+        g_object_unref(file);
+        g_object_unref(dir);
+        return;
+    }
+
+    const gchar* edit_name = g_file_info_get_edit_name(info);
+    gchar* old_name = edit_name ? g_strdup(edit_name) :
+        g_filename_display_name(item->display_name);
+    g_object_unref(info);
+
+    GtkWidget* dialog = gtk_dialog_new_with_buttons(
+        "Rename", ctx->wnd, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+        "_Cancel", GTK_RESPONSE_CANCEL, "_OK", GTK_RESPONSE_OK, NULL
+    );
+    g_object_ref_sink(dialog);
+    GtkWidget* entry = gtk_entry_new();
+    GtkWidget* box = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+    gtk_entry_set_text(GTK_ENTRY(entry), old_name);
+    gtk_entry_set_width_chars(GTK_ENTRY(entry), 40);
+    gtk_entry_set_activates_default(GTK_ENTRY(entry), TRUE);
+    gtk_container_set_border_width(GTK_CONTAINER(box), 12);
+    gtk_container_add(GTK_CONTAINER(box), entry);
+    gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_OK);
+    gtk_widget_show(entry);
+    gtk_widget_grab_focus(entry);
+    gtk_editable_select_region(GTK_EDITABLE(entry), 0, -1);
+
+    if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_OK)
+    {
+        const gchar* name = gtk_entry_get_text(GTK_ENTRY(entry));
+        if (!*name || strchr(name, G_DIR_SEPARATOR) ||
+            g_str_equal(name, ".") || g_str_equal(name, ".."))
+        {
+            g_set_error_literal(
+                &error, G_IO_ERROR, G_IO_ERROR_INVALID_FILENAME,
+                "Enter a valid file or folder name."
+            );
+        }
+        else if (!g_str_equal(name, old_name))
+        {
+            GFile* dest = g_file_get_child_for_display_name(dir, name, &error);
+            if (dest)
+            {
+                // No overwrite and no copy/delete fallback for Rename.
+                //
+                g_file_move(file, dest, G_FILE_COPY_NO_FALLBACK_FOR_MOVE |
+                            G_FILE_COPY_NOFOLLOW_SYMLINKS, NULL, NULL, NULL, &error);
+                g_object_unref(dest);
+            }
+        }
+        if (error)
+        {
+            wintc_display_error_and_clear(&error, GTK_WINDOW(dialog));
+        }
+    }
+
+    gtk_widget_destroy(dialog);
+    g_object_unref(dialog);
+    g_free(old_name);
+    g_object_unref(file);
+    g_object_unref(dir);
+}
+
+static void action_create_shortcut(
+    WINTC_UNUSED(GSimpleAction* action),
+    WINTC_UNUSED(GVariant*      parameter),
+    gpointer                    user_data
+)
+{
+    WinTCShViewActions* ctx     = (WinTCShViewActions*) user_data;
+    WinTCShViewFS*      view_fs = WINTC_SH_VIEW_FS(ctx->view);
+
+    GError* error        = NULL;
+    GFile*  dir          = g_file_new_for_path(view_fs->path);
+    GList*  list_targets =
+        wintc_sh_view_fs_convert_list_hashes(
+            view_fs,
+            ctx->targets
+        );
+
+    // Same as Windows, the shortcut lands next to its target, named
+    // "Shortcut to X", "Shortcut (2) to X" etc. - on Linux it is a symlink
+    //
+    for (GList* iter = list_targets; iter && !error; iter = iter->next)
+    {
+        const gchar* target = (gchar*) iter->data;
+        gchar*       name   = g_path_get_basename(target);
+
+        for (gint i = 1; ; i++)
+        {
+            // FIXME: Localise
+            //
+            gchar* link_name =
+                i == 1 ?
+                    g_strdup_printf("Shortcut to %s", name) :
+                    g_strdup_printf("Shortcut (%d) to %s", i, name);
+            GFile* link      = g_file_get_child(dir, link_name);
+
+            gboolean made =
+                g_file_make_symbolic_link(link, target, NULL, &error);
+
+            g_object_unref(link);
+            g_free(link_name);
+
+            if (
+                made ||
+                !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_EXISTS)
+            )
+            {
+                break;
+            }
+
+            g_clear_error(&error);
+        }
+
+        g_free(name);
+    }
+
+    if (error)
+    {
+        wintc_display_error_and_clear(&error, ctx->wnd);
+    }
+
+    g_list_free_full(list_targets, (GDestroyNotify) g_free);
+    g_object_unref(dir);
+}
+
+static void action_transfer(
+    GSimpleAction*         action,
+    WINTC_UNUSED(GVariant* parameter),
+    gpointer               user_data
+)
+{
+    WinTCShViewActions* ctx     = (WinTCShViewActions*) user_data;
+    WinTCShViewFS*      view_fs = WINTC_SH_VIEW_FS(ctx->view);
+    GtkWindow*          wnd     = ctx->wnd;
+
+    gboolean move =
+        g_str_equal(g_action_get_name(G_ACTION(action)), "move-to");
+
+    // Resolve the selection before the modal dialog runs, view updates may
+    // replace the action targets in the meantime
+    //
+    GList* list_targets =
+        wintc_sh_view_fs_convert_list_hashes(
+            view_fs,
+            ctx->targets
+        );
+
+    if (!list_targets)
+    {
+        return;
+    }
+
+    // FIXME: Localise
+    //
+    GtkWidget* dialog =
+        gtk_file_chooser_dialog_new(
+            move ? "Move Items" : "Copy Items",
+            wnd,
+            GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER,
+            "_Cancel",             GTK_RESPONSE_CANCEL,
+            move ? "_Move" : "_Copy", GTK_RESPONSE_ACCEPT,
+            NULL
+        );
+
+    g_object_ref_sink(dialog);
+
+    gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
+    gtk_window_set_destroy_with_parent(GTK_WINDOW(dialog), TRUE);
+    gtk_file_chooser_set_create_folders(GTK_FILE_CHOOSER(dialog), TRUE);
+    gtk_file_chooser_set_current_folder(
+        GTK_FILE_CHOOSER(dialog),
+        view_fs->path
+    );
+    gtk_dialog_set_default_response(
+        GTK_DIALOG(dialog),
+        GTK_RESPONSE_ACCEPT
+    );
+
+    if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT)
+    {
+        gchar* dest =
+            gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog));
+
+        if (dest)
+        {
+            WinTCShFSOperation* op =
+                wintc_sh_fs_operation_new(
+                    list_targets,
+                    dest,
+                    move ?
+                        WINTC_SH_FS_OPERATION_MOVE :
+                        WINTC_SH_FS_OPERATION_COPY
+                );
+
+            g_signal_connect(
+                op,
+                "done",
+                G_CALLBACK(on_fs_operation_done),
+                NULL
+            );
+
+            wintc_sh_fs_operation_do(op, wnd);
+        }
+
+        g_free(dest);
+    }
+
+    gtk_widget_destroy(dialog);
+    g_object_unref(dialog);
+    g_list_free_full(list_targets, (GDestroyNotify) g_free);
+}
+
 static void on_file_monitor_changed(
     WINTC_UNUSED(GFileMonitor* self),
     GFile*            file,
@@ -1830,6 +2302,19 @@ static void on_file_monitor_changed(
     WinTCShextViewItem*       item;
     WinTCShextViewItemsUpdate update    = { 0 };
 
+    // Hidden files never made it into the view, so ignore them coming and
+    // going as well
+    //
+    gchar*   file_name = g_file_get_basename(file);
+    gboolean is_hidden = wintc_sh_view_fs_is_hidden(view_fs, file_name);
+
+    g_free(file_name);
+
+    if (is_hidden)
+    {
+        return;
+    }
+
     switch (event_type)
     {
         case G_FILE_MONITOR_EVENT_CREATED:
@@ -1839,7 +2324,7 @@ static void on_file_monitor_changed(
 
             WINTC_LOG_DEBUG("shell: fs monitor - %s created", file_path);
 
-            item = g_new(WinTCShextViewItem, 1);
+            item = g_new0(WinTCShextViewItem, 1);
 
             item->display_name = g_file_get_basename(file);
             item->icon_name    = is_dir ?

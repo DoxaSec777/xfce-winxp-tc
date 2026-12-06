@@ -41,7 +41,7 @@
     </section>
     <section>
       <item>
-        <attribute name="action">control.no-op</attribute>
+        <attribute name="action">control.create-shortcut</attribute>
         <attribute name="label">Create Shortcut</attribute>
       </item>
       <item>
@@ -49,7 +49,7 @@
         <attribute name="label">Delete</attribute>
       </item>
       <item>
-        <attribute name="action">control.no-op</attribute>
+        <attribute name="action">control.rename</attribute>
         <attribute name="label">Rename</attribute>
       </item>
     </section>
