@@ -75,6 +75,9 @@ GtkTreePath* wintc_ctl_list_view_get_path_at_pos(
     gint              x,
     gint              y
 );
+gint wintc_ctl_list_view_get_group_column(
+    WinTCCtlListView* list_view
+);
 gint wintc_ctl_list_view_get_pixbuf_column(
     WinTCCtlListView* list_view
 );
@@ -87,11 +90,20 @@ GtkTargetList* wintc_ctl_list_view_get_source_target_list(
 gint wintc_ctl_list_view_get_text_column(
     WinTCCtlListView* list_view
 );
+WinTCCtlListViewMode wintc_ctl_list_view_get_view_mode(
+    WinTCCtlListView* list_view
+);
 
 void wintc_ctl_list_view_reset_layout(
     WinTCCtlListView* list_view
 );
 
+void wintc_ctl_list_view_invert_selection(
+    WinTCCtlListView* list_view
+);
+void wintc_ctl_list_view_select_all(
+    WinTCCtlListView* list_view
+);
 void wintc_ctl_list_view_select_path(
     WinTCCtlListView* list_view,
     GtkTreePath*      path
@@ -100,6 +112,15 @@ void wintc_ctl_list_view_select_path(
 void wintc_ctl_list_view_set_auto_arrange(
     WinTCCtlListView* list_view,
     gboolean          auto_arrange
+);
+void wintc_ctl_list_view_set_details_columns(
+    WinTCCtlListView*     list_view,
+    gint                  data_column,
+    const gchar* const* titles
+);
+void wintc_ctl_list_view_set_group_column(
+    WinTCCtlListView* list_view,
+    gint              column
 );
 void wintc_ctl_list_view_set_model(
     WinTCCtlListView* list_view,
@@ -116,6 +137,10 @@ void wintc_ctl_list_view_set_pixbuf_column(
 void wintc_ctl_list_view_set_text_column(
     WinTCCtlListView* list_view,
     gint              column
+);
+void wintc_ctl_list_view_set_view_mode(
+    WinTCCtlListView*    list_view,
+    WinTCCtlListViewMode mode
 );
 
 gboolean wintc_ctl_list_view_should_ignore_drop(

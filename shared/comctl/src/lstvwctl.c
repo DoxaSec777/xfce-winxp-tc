@@ -15,6 +15,32 @@
 #define HITBOX_LARGE_ICON 32
 
 #define CELL_SIZE_LARGE_ICON 75
+#define LIST_ICON_SIZE       16
+#define LIST_ROW_HEIGHT      17
+#define LIST_COLUMN_WIDTH    218
+#define LIST_MARGIN          2
+#define DETAIL_HEADER_HEIGHT 20
+#define DETAIL_GROUP_HEIGHT  43
+#define DETAIL_NAME_WIDTH    194
+#define DETAIL_COLUMN_WIDTH  118
+
+// Tile view metrics, measured from XP's My Computer (Tahoma 8pt)
+//
+#define TILE_GROUP_HEADER_BASELINE 14
+#define TILE_GROUP_HEADER_X        13
+#define TILE_GROUP_ITEMS_Y         35
+#define TILE_GROUP_LINE_WIDTH      300
+#define TILE_GROUP_LINE_Y          18
+#define TILE_GROUP_SPACING         43
+#define TILE_HEIGHT                56
+#define TILE_ICON_SIZE             48
+#define TILE_LABEL_BASELINE        27
+#define TILE_LABEL_MAX_WIDTH       160
+#define TILE_LABEL_OFFSET_X        53
+#define TILE_MARGIN_X              16
+#define TILE_UNGROUPED_MARGIN_X    6
+#define TILE_UNGROUPED_MARGIN_Y    5
+#define TILE_WIDTH                 218
 
 #define ICON_IS_COMMITTED(i) (i->icon && i->text)
 
@@ -50,10 +76,28 @@ typedef struct _WinTCCtlListViewIcon
 
     GdkPoint offset_label_render;
 
+    // The whole label, shown when the icon is selected
+    //
+    gint label_full_height;
+    gint label_full_offset_x;
+    gint label_full_width;
+
     // Drawing cache
     //
     cairo_surface_t* surface_text_shadow;
+
+    // Tile view
+    //
+    gchar*  group;
+    gchar** details;
+    gint    tile_label_offset_y;
 } WinTCCtlListViewIcon;
+
+typedef struct _WinTCCtlListViewGroup
+{
+    gchar* title;
+    gint   y;
+} WinTCCtlListViewGroup;
 
 //
 // FORWARD DECLARATIONS
@@ -100,6 +144,9 @@ static void wintc_ctl_list_view_auto_arrange(
     WinTCCtlListView* list_view,
     GSequenceIter*    iter_seq
 );
+static gint wintc_ctl_list_view_get_icon_size(
+    WinTCCtlListView* list_view
+);
 static void wintc_ctl_list_view_commit_icon_drag(
     WinTCCtlListView* list_view
 );
@@ -107,7 +154,12 @@ static WinTCCtlListViewIcon* wintc_ctl_list_view_create_large_icon(
     WinTCCtlListView* list_view
 );
 static PangoLayout* wintc_ctl_list_view_create_pango_layout(
-    WinTCCtlListView* list_view
+    WinTCCtlListView* list_view,
+    gboolean          full_label
+);
+static PangoLayout* wintc_ctl_list_view_create_tile_pango_layout(
+    WinTCCtlListView* list_view,
+    gboolean          header
 );
 static void wintc_ctl_list_view_detach_from_model(
     WinTCCtlListView* list_view
@@ -137,6 +189,17 @@ static void wintc_ctl_list_view_get_preferred_size(
     gint              provided_size,
     gint*             minimum_size,
     gint*             natural_size
+);
+static gboolean wintc_ctl_list_view_is_arranged(
+    WinTCCtlListView* list_view
+);
+static gint wintc_ctl_list_view_get_tile_label_height(
+    WinTCCtlListView* list_view
+);
+static gint wintc_ctl_list_view_layout_tiles(
+    WinTCCtlListView* list_view,
+    gint              width,
+    gboolean          apply
 );
 static gboolean wintc_ctl_list_view_has_solid_bg(
     WinTCCtlListView* list_view
@@ -176,6 +239,31 @@ static void wintc_ctl_list_view_render_large_icon(
     gint                      offset_x,
     gint                      offset_y
 );
+static void wintc_ctl_list_view_render_details_header(
+    WinTCCtlListView* list_view,
+    cairo_t*          cr
+);
+static void wintc_ctl_list_view_render_group_header(
+    WinTCCtlListView*      list_view,
+    WinTCCtlListViewGroup* group,
+    cairo_t*               cr
+);
+static void wintc_ctl_list_view_render_icon(
+    WinTCCtlListView*         list_view,
+    WinTCCtlListViewIcon*     icon,
+    cairo_t*                  cr,
+    WinTCCtlListViewIconStyle style,
+    gint                      offset_x,
+    gint                      offset_y
+);
+static void wintc_ctl_list_view_render_tile(
+    WinTCCtlListView*         list_view,
+    WinTCCtlListViewIcon*     tile,
+    cairo_t*                  cr,
+    WinTCCtlListViewIconStyle style,
+    gint                      offset_x,
+    gint                      offset_y
+);
 static void wintc_ctl_list_view_reset_hit_state(
     WinTCCtlListView* list_view
 );
@@ -200,6 +288,13 @@ static void wintc_ctl_list_view_update_icon(
 static void wintc_ctl_list_view_update_icon_text_shadow(
     WinTCCtlListView*     list_view,
     WinTCCtlListViewIcon* icon
+);
+static void wintc_ctl_list_view_update_tile_label(
+    WinTCCtlListView*     list_view,
+    WinTCCtlListViewIcon* icon
+);
+static void wintc_ctl_list_view_group_free(
+    WinTCCtlListViewGroup* group
 );
 
 static void wintc_ctl_list_view_icon_free(
@@ -331,6 +426,15 @@ struct _WinTCCtlListView
 
     gboolean auto_arrange;
 
+    // View mode & grouping
+    //
+    WinTCCtlListViewMode view_mode;
+    gint                 col_group;
+    gint                 col_details;
+    gchar**              details_titles;
+    GList*               list_groups;
+    gint                 tiles_height;
+
     // UI State
     //
     GdkRectangle motion_rect;
@@ -413,9 +517,12 @@ static void wintc_ctl_list_view_init(
     WinTCCtlListView* self
 )
 {
+    self->col_group   = -1;
+    self->col_details = -1;
     self->col_pixbuf = -1;
     self->col_text   = -1;
     self->solid_bg   = TRUE;
+    self->view_mode  = WINTC_CTL_LIST_VIEW_MODE_LARGE_ICON;
 
     gtk_widget_add_events(
         GTK_WIDGET(self),
@@ -509,6 +616,12 @@ static void wintc_ctl_list_view_dispose(
     wintc_ctl_list_view_set_model(list_view, NULL);
     wintc_ctl_list_view_unset_drag_dest(list_view);
     wintc_ctl_list_view_unset_drag_source(list_view);
+    g_clear_pointer(&(list_view->details_titles), g_strfreev);
+
+    g_clear_list(
+        &(list_view->list_groups),
+        (GDestroyNotify) wintc_ctl_list_view_group_free
+    );
 
     (G_OBJECT_CLASS(wintc_ctl_list_view_parent_class))
         ->dispose(object);
@@ -553,37 +666,68 @@ static gboolean wintc_ctl_list_view_draw(
         alloc.height
     );
 
+    // Paint group headers
+    //
+    if (list_view->view_mode == WINTC_CTL_LIST_VIEW_MODE_TILE ||
+        list_view->view_mode == WINTC_CTL_LIST_VIEW_MODE_DETAILS)
+    {
+        for (GList* iter = list_view->list_groups; iter; iter = iter->next)
+        {
+            wintc_ctl_list_view_render_group_header(
+                list_view,
+                (WinTCCtlListViewGroup*) iter->data,
+                cr
+            );
+        }
+    }
+
+    if (list_view->view_mode == WINTC_CTL_LIST_VIEW_MODE_DETAILS)
+    {
+        wintc_ctl_list_view_render_details_header(list_view, cr);
+    }
+
     // Paint icons - painting from end to start because the first item in the
     // list is the highest z-order
     //
-    for (
-        GList* iter = g_list_last(list_view->list_icons);
-        iter;
-        iter = iter->prev
-    )
+    // NOTE: Selected icons go last (second pass), their whole label may
+    //       reach into the cell below
+    //
+    for (gint pass = 0; pass < 2; pass++)
     {
-        WinTCCtlListViewIcon* large_icon =
-            (WinTCCtlListViewIcon*) iter->data;
-
-        if (!ICON_IS_COMMITTED(large_icon))
+        for (
+            GList* iter = g_list_last(list_view->list_icons);
+            iter;
+            iter = iter->prev
+        )
         {
-            continue;
+            WinTCCtlListViewIcon* large_icon =
+                (WinTCCtlListViewIcon*) iter->data;
+
+            if (!ICON_IS_COMMITTED(large_icon))
+            {
+                continue;
+            }
+
+            gboolean render_selected =
+                large_icon == list_view->dnd_icon_target ||
+                g_list_find(list_view->list_selected, large_icon);
+
+            if (render_selected != (pass == 1))
+            {
+                continue;
+            }
+
+            wintc_ctl_list_view_render_icon(
+                list_view,
+                large_icon,
+                cr,
+                render_selected ?
+                    WINTC_CTL_LIST_VIEW_ICON_STYLE_SELECTED :
+                    WINTC_CTL_LIST_VIEW_ICON_STYLE_REGULAR,
+                0,
+                0
+            );
         }
-
-        gboolean render_selected =
-            large_icon == list_view->dnd_icon_target ||
-            g_list_find(list_view->list_selected, large_icon);
-
-        wintc_ctl_list_view_render_large_icon(
-            list_view,
-            large_icon,
-            cr,
-            render_selected ?
-                WINTC_CTL_LIST_VIEW_ICON_STYLE_SELECTED :
-                WINTC_CTL_LIST_VIEW_ICON_STYLE_REGULAR,
-            0,
-            0
-        );
     }
 
     // Handle dragging ops...
@@ -601,7 +745,7 @@ static gboolean wintc_ctl_list_view_draw(
                 WinTCCtlListViewIcon* large_icon =
                     (WinTCCtlListViewIcon*) iter->data;
 
-                wintc_ctl_list_view_render_large_icon(
+                wintc_ctl_list_view_render_icon(
                     list_view,
                     large_icon,
                     cr,
@@ -707,7 +851,11 @@ static GtkSizeRequestMode wintc_ctl_list_view_get_request_mode(
 {
     WinTCCtlListView* list_view = WINTC_CTL_LIST_VIEW(widget);
 
-    if (list_view->orientation == GTK_ORIENTATION_HORIZONTAL)
+    if (
+        list_view->view_mode != WINTC_CTL_LIST_VIEW_MODE_LIST &&
+        (list_view->orientation == GTK_ORIENTATION_HORIZONTAL ||
+         list_view->view_mode   == WINTC_CTL_LIST_VIEW_MODE_TILE)
+    )
     {
         return GTK_SIZE_REQUEST_HEIGHT_FOR_WIDTH;
     }
@@ -727,7 +875,7 @@ static void wintc_ctl_list_view_size_allocate(
     (GTK_WIDGET_CLASS(wintc_ctl_list_view_parent_class))
         ->size_allocate(widget, allocation);
 
-    if (list_view->auto_arrange)
+    if (wintc_ctl_list_view_is_arranged(list_view))
     {
         wintc_ctl_list_view_auto_arrange(
             list_view,
@@ -856,6 +1004,13 @@ GtkTreePath* wintc_ctl_list_view_get_path_at_pos(
     return wintc_ctl_list_view_get_path_for_icon(list_view, icon);
 }
 
+gint wintc_ctl_list_view_get_group_column(
+    WinTCCtlListView* list_view
+)
+{
+    return list_view->col_group;
+}
+
 gint wintc_ctl_list_view_get_pixbuf_column(
     WinTCCtlListView* list_view
 )
@@ -900,6 +1055,13 @@ gint wintc_ctl_list_view_get_text_column(
     return list_view->col_text;
 }
 
+WinTCCtlListViewMode wintc_ctl_list_view_get_view_mode(
+    WinTCCtlListView* list_view
+)
+{
+    return list_view->view_mode;
+}
+
 void wintc_ctl_list_view_reset_layout(
     WinTCCtlListView* list_view
 )
@@ -935,6 +1097,43 @@ void wintc_ctl_list_view_reset_layout(
 
         iter = g_sequence_iter_next(iter);
     }
+}
+
+void wintc_ctl_list_view_invert_selection(
+    WinTCCtlListView* list_view
+)
+{
+    GList* list_selected = NULL;
+
+    for (
+        GSequenceIter* iter = g_sequence_get_begin_iter(list_view->seq_icons);
+        !g_sequence_iter_is_end(iter);
+        iter = g_sequence_iter_next(iter)
+    )
+    {
+        WinTCCtlListViewIcon* icon = g_sequence_get(iter);
+
+        if (!g_list_find(list_view->list_selected, icon))
+        {
+            list_selected = g_list_prepend(list_selected, icon);
+        }
+    }
+
+    g_clear_list(&(list_view->list_selected), NULL);
+
+    list_view->list_selected = g_list_reverse(list_selected);
+    list_view->select_anchor = NULL;
+
+    gtk_widget_queue_draw(GTK_WIDGET(list_view));
+}
+
+void wintc_ctl_list_view_select_all(
+    WinTCCtlListView* list_view
+)
+{
+    g_clear_list(&(list_view->list_selected), NULL);
+
+    wintc_ctl_list_view_invert_selection(list_view);
 }
 
 void wintc_ctl_list_view_select_path(
@@ -973,6 +1172,70 @@ void wintc_ctl_list_view_set_auto_arrange(
 )
 {
     list_view->auto_arrange = auto_arrange;
+
+    gtk_widget_queue_resize(GTK_WIDGET(list_view));
+}
+
+void wintc_ctl_list_view_set_details_columns(
+    WinTCCtlListView*     list_view,
+    gint                  data_column,
+    const gchar* const* titles
+)
+{
+    list_view->col_details = data_column;
+    g_strfreev(list_view->details_titles);
+    list_view->details_titles = g_strdupv((gchar**) titles);
+    gtk_widget_queue_resize(GTK_WIDGET(list_view));
+}
+
+void wintc_ctl_list_view_set_group_column(
+    WinTCCtlListView* list_view,
+    gint              column
+)
+{
+    list_view->col_group = column;
+
+    // Update from model
+    //
+    GtkTreeIter    iter;
+    GSequenceIter* iter_seq = g_sequence_get_begin_iter(list_view->seq_icons);
+    gboolean       valid    =
+        list_view->model &&
+        gtk_tree_model_get_iter_first(list_view->model, &iter);
+
+    while (valid && !g_sequence_iter_is_end(iter_seq))
+    {
+        WinTCCtlListViewIcon* icon  = g_sequence_get(iter_seq);
+        gchar*                group = NULL;
+
+        if (column > -1)
+        {
+            gtk_tree_model_get(
+                list_view->model,
+                &iter,
+                column, &group,
+                -1
+            );
+        }
+
+        g_free(icon->group);
+        icon->group = group;
+
+        iter_seq = g_sequence_iter_next(iter_seq);
+        valid    = gtk_tree_model_iter_next(list_view->model, &iter);
+    }
+
+    if (
+        (list_view->view_mode == WINTC_CTL_LIST_VIEW_MODE_TILE ||
+         list_view->view_mode == WINTC_CTL_LIST_VIEW_MODE_DETAILS) &&
+        gtk_widget_get_realized(GTK_WIDGET(list_view))
+    )
+    {
+        wintc_ctl_list_view_auto_arrange(
+            list_view,
+            g_sequence_get_begin_iter(list_view->seq_icons)
+        );
+    }
 
     gtk_widget_queue_resize(GTK_WIDGET(list_view));
 }
@@ -1073,6 +1336,16 @@ void wintc_ctl_list_view_set_model(
             text
         );
 
+        if (list_view->col_group > -1)
+        {
+            gtk_tree_model_get(
+                GTK_TREE_MODEL(model),
+                &iter,
+                list_view->col_group, &(icon->group),
+                -1
+            );
+        }
+
         wintc_ctl_list_view_insert_icon(
             list_view,
             icon,
@@ -1136,6 +1409,74 @@ void wintc_ctl_list_view_set_pixbuf_column(
 
         valid = gtk_tree_model_iter_next(list_view->model, &iter);
     }
+}
+
+void wintc_ctl_list_view_set_view_mode(
+    WinTCCtlListView*    list_view,
+    WinTCCtlListViewMode mode
+)
+{
+    // Fall back to large icons for unsupported modes
+    //
+    if (
+        mode != WINTC_CTL_LIST_VIEW_MODE_LARGE_ICON &&
+        mode != WINTC_CTL_LIST_VIEW_MODE_TILE &&
+        mode != WINTC_CTL_LIST_VIEW_MODE_LIST &&
+        mode != WINTC_CTL_LIST_VIEW_MODE_DETAILS
+    )
+    {
+        mode = WINTC_CTL_LIST_VIEW_MODE_LARGE_ICON;
+    }
+
+    if (list_view->view_mode == mode)
+    {
+        return;
+    }
+
+    list_view->view_mode = mode;
+
+    // Resize hit boxes and labels for the new mode
+    //
+    gint icon_size = wintc_ctl_list_view_get_icon_size(list_view);
+
+    for (GList* iter = list_view->list_icons; iter; iter = iter->next)
+    {
+        WinTCCtlListViewIcon* icon = (WinTCCtlListViewIcon*) iter->data;
+
+        icon->hitbox_icon.width  = icon_size;
+        icon->hitbox_icon.height = icon_size;
+
+        wintc_ctl_list_view_update_icon_text_shadow(list_view, icon);
+    }
+
+    if (mode != WINTC_CTL_LIST_VIEW_MODE_TILE &&
+        mode != WINTC_CTL_LIST_VIEW_MODE_DETAILS)
+    {
+        g_clear_list(
+            &(list_view->list_groups),
+            (GDestroyNotify) wintc_ctl_list_view_group_free
+        );
+
+        list_view->tiles_height = 0;
+    }
+
+    if (gtk_widget_get_realized(GTK_WIDGET(list_view)))
+    {
+        if (wintc_ctl_list_view_is_arranged(list_view))
+        {
+            wintc_ctl_list_view_auto_arrange(
+                list_view,
+                g_sequence_get_begin_iter(list_view->seq_icons)
+            );
+        }
+        else
+        {
+            wintc_ctl_list_view_reset_layout(list_view);
+        }
+    }
+
+    gtk_widget_queue_resize(GTK_WIDGET(list_view));
+    gtk_widget_queue_draw(GTK_WIDGET(list_view));
 }
 
 void wintc_ctl_list_view_set_text_column(
@@ -1238,6 +1579,21 @@ static void wintc_ctl_list_view_auto_arrange(
     GSequenceIter*    iter_seq
 )
 {
+    // Grouped layouts are always laid out from the start: a change to
+    // one item can move every group that follows it.
+    //
+    if (list_view->view_mode == WINTC_CTL_LIST_VIEW_MODE_TILE ||
+        list_view->view_mode == WINTC_CTL_LIST_VIEW_MODE_DETAILS)
+    {
+        wintc_ctl_list_view_layout_tiles(
+            list_view,
+            gtk_widget_get_allocated_width(GTK_WIDGET(list_view)),
+            TRUE
+        );
+
+        return;
+    }
+
     while (!g_sequence_iter_is_end(iter_seq))
     {
         WinTCCtlListViewIcon* icon = g_sequence_get(iter_seq);
@@ -1267,7 +1623,7 @@ static void wintc_ctl_list_view_commit_icon_drag(
     WinTCCtlListView* list_view
 )
 {
-    if (list_view->auto_arrange)
+    if (wintc_ctl_list_view_is_arranged(list_view))
     {
         return;
     }
@@ -1294,30 +1650,83 @@ static void wintc_ctl_list_view_commit_icon_drag(
 }
 
 static WinTCCtlListViewIcon* wintc_ctl_list_view_create_large_icon(
-    WINTC_UNUSED(WinTCCtlListView* list_view)
+    WinTCCtlListView* list_view
 )
 {
     WinTCCtlListViewIcon* large_icon = g_new0(WinTCCtlListViewIcon, 1);
+    gint                  icon_size  =
+        wintc_ctl_list_view_get_icon_size(list_view);
 
     large_icon->realize_idx        = -1;
-    large_icon->hitbox_icon.width  = HITBOX_LARGE_ICON;
-    large_icon->hitbox_icon.height = HITBOX_LARGE_ICON;
+    large_icon->hitbox_icon.width  = icon_size;
+    large_icon->hitbox_icon.height = icon_size;
 
     return large_icon;
 }
 
 static PangoLayout* wintc_ctl_list_view_create_pango_layout(
-    WinTCCtlListView* list_view
+    WinTCCtlListView* list_view,
+    gboolean          full_label
 )
 {
     PangoContext* ctx    = gtk_widget_get_pango_context(GTK_WIDGET(list_view));
     PangoLayout*  layout = pango_layout_new(ctx);
 
     pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
-    pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
-    pango_layout_set_height(layout, -3);
     pango_layout_set_width(layout, CELL_SIZE_LARGE_ICON * PANGO_SCALE);
     pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
+
+    // Like XP, labels are cut down to two lines so they stay within their
+    // cell - only selected icons show the whole name
+    //
+    if (!full_label)
+    {
+        pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
+        pango_layout_set_height(layout, -2);
+    }
+
+    return layout;
+}
+
+static PangoLayout* wintc_ctl_list_view_create_tile_pango_layout(
+    WinTCCtlListView* list_view,
+    gboolean          header
+)
+{
+    PangoContext* ctx    = gtk_widget_get_pango_context(GTK_WIDGET(list_view));
+    PangoLayout*  layout = pango_layout_new(ctx);
+
+    if (header)
+    {
+        PangoFontDescription* font =
+            pango_font_description_copy(
+                pango_context_get_font_description(ctx)
+            );
+
+        pango_font_description_set_weight(font, PANGO_WEIGHT_BOLD);
+        pango_layout_set_font_description(layout, font);
+
+        pango_font_description_free(font);
+    }
+    else
+    {
+        // Tile labels stay on one line within their tile
+        //
+        pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
+        gint width = TILE_LABEL_MAX_WIDTH;
+
+        if (list_view->view_mode == WINTC_CTL_LIST_VIEW_MODE_LIST)
+        {
+            width = LIST_COLUMN_WIDTH - LIST_ICON_SIZE - 8;
+        }
+        else if (list_view->view_mode == WINTC_CTL_LIST_VIEW_MODE_DETAILS)
+        {
+            width = DETAIL_NAME_WIDTH - LIST_ICON_SIZE - 8;
+        }
+
+        pango_layout_set_single_paragraph_mode(layout, TRUE);
+        pango_layout_set_width(layout, width * PANGO_SCALE);
+    }
 
     return layout;
 }
@@ -1412,6 +1821,19 @@ static void wintc_ctl_list_view_get_next_icon_pos_for_cell(
     gint*             y
 )
 {
+    if (list_view->view_mode == WINTC_CTL_LIST_VIEW_MODE_LIST)
+    {
+        gint rows = MAX(
+            (gtk_widget_get_allocated_height(GTK_WIDGET(list_view)) -
+             LIST_MARGIN) / LIST_ROW_HEIGHT,
+            1
+        );
+
+        *x = LIST_MARGIN + (cell_idx / rows) * LIST_COLUMN_WIDTH;
+        *y = LIST_MARGIN + (cell_idx % rows) * LIST_ROW_HEIGHT;
+        return;
+    }
+
     // Work out which cell this should be in
     //
     gint basis_x;
@@ -1424,14 +1846,14 @@ static void wintc_ctl_list_view_get_next_icon_pos_for_cell(
 
     if (list_view->orientation == GTK_ORIENTATION_HORIZONTAL)
     {
-        per_col = widget_w / CELL_SIZE_LARGE_ICON;
+        per_col = MAX(widget_w / CELL_SIZE_LARGE_ICON, 1);
 
         cell_x = cell_idx % per_col;
         cell_y = cell_idx / per_col;
     }
     else // GTK_ORIENTATION_VERTICAL
     {
-        per_col = widget_h / CELL_SIZE_LARGE_ICON;
+        per_col = MAX(widget_h / CELL_SIZE_LARGE_ICON, 1);
 
         cell_x = cell_idx / per_col;
         cell_y = cell_idx % per_col;
@@ -1486,7 +1908,45 @@ static void wintc_ctl_list_view_get_preferred_size(
     // to the size of 1 item, the width varies depending on wrapping)
     //
 
-    if (list_view->auto_arrange)
+    if (list_view->view_mode == WINTC_CTL_LIST_VIEW_MODE_DETAILS)
+    {
+        guint count = list_view->details_titles ?
+            MAX(g_strv_length(list_view->details_titles), 1) : 1;
+
+        required = orientation == GTK_ORIENTATION_HORIZONTAL ?
+            DETAIL_NAME_WIDTH + (gint) (count - 1) * DETAIL_COLUMN_WIDTH :
+            wintc_ctl_list_view_layout_tiles(list_view, 0, FALSE);
+    }
+    else if (list_view->view_mode == WINTC_CTL_LIST_VIEW_MODE_TILE)
+    {
+        // Tiles always wrap horizontally, so only the height depends on the
+        // other dimension
+        //
+        if (orientation == GTK_ORIENTATION_HORIZONTAL)
+        {
+            required = TILE_WIDTH;
+        }
+        else
+        {
+            required =
+                wintc_ctl_list_view_layout_tiles(
+                    list_view,
+                    provided_size < 0 ? TILE_WIDTH : provided_size,
+                    FALSE
+                );
+        }
+    }
+    else if (list_view->view_mode == WINTC_CTL_LIST_VIEW_MODE_LIST)
+    {
+        gint count = g_sequence_get_length(list_view->seq_icons);
+        gint rows  = provided_size < 0 ? MAX(count, 1) :
+            MAX((provided_size - LIST_MARGIN) / LIST_ROW_HEIGHT, 1);
+
+        required = orientation == GTK_ORIENTATION_VERTICAL ?
+            LIST_MARGIN + LIST_ROW_HEIGHT :
+            LIST_MARGIN + MAX((count + rows - 1) / rows, 1) * LIST_COLUMN_WIDTH;
+    }
+    else if (list_view->auto_arrange)
     {
         if (list_view->orientation != orientation)
         {
@@ -1623,7 +2083,7 @@ static void wintc_ctl_list_view_insert_icon(
 
     if (gtk_widget_get_realized(GTK_WIDGET(list_view)))
     {
-        if (list_view->auto_arrange)
+        if (wintc_ctl_list_view_is_arranged(list_view))
         {
             wintc_ctl_list_view_auto_arrange(
                 list_view,
@@ -1654,6 +2114,149 @@ static void wintc_ctl_list_view_insert_icon(
     }
 
     list_view->itempos_count++;
+}
+
+static gboolean wintc_ctl_list_view_is_arranged(
+    WinTCCtlListView* list_view
+)
+{
+    return list_view->auto_arrange ||
+           list_view->view_mode == WINTC_CTL_LIST_VIEW_MODE_TILE ||
+           list_view->view_mode == WINTC_CTL_LIST_VIEW_MODE_LIST ||
+           list_view->view_mode == WINTC_CTL_LIST_VIEW_MODE_DETAILS;
+}
+
+static gint wintc_ctl_list_view_get_icon_size(
+    WinTCCtlListView* list_view
+)
+{
+    switch (list_view->view_mode)
+    {
+        case WINTC_CTL_LIST_VIEW_MODE_TILE: return TILE_ICON_SIZE;
+        case WINTC_CTL_LIST_VIEW_MODE_DETAILS:
+        case WINTC_CTL_LIST_VIEW_MODE_LIST: return LIST_ICON_SIZE;
+        default: return HITBOX_LARGE_ICON;
+    }
+}
+
+static gint wintc_ctl_list_view_layout_tiles(
+    WinTCCtlListView* list_view,
+    gint              width,
+    gboolean          apply
+)
+{
+    gboolean details = list_view->view_mode == WINTC_CTL_LIST_VIEW_MODE_DETAILS;
+    gboolean grouped = list_view->col_group > -1;
+    gint row_height  = details ? LIST_ROW_HEIGHT : TILE_HEIGHT;
+    gint group_space = details ? DETAIL_GROUP_HEIGHT : TILE_GROUP_SPACING;
+    gint margin_x    = details ? (grouped ? 4 : LIST_MARGIN) :
+        (grouped ? TILE_MARGIN_X : TILE_UNGROUPED_MARGIN_X);
+    gint margin_y    = details ? DETAIL_HEADER_HEIGHT + LIST_MARGIN :
+        TILE_UNGROUPED_MARGIN_Y;
+    gint cols        = details ? 1 : MAX((width - margin_x) / TILE_WIDTH, 1);
+
+    const gchar* cur_group  = NULL;
+    gboolean     have_group = FALSE;
+    gint         group_y    = details ? DETAIL_HEADER_HEIGHT : 0;
+    gint         height     = details ? DETAIL_HEADER_HEIGHT : 0;
+    gint         n          = 0;
+    gint         rows;
+
+    if (apply)
+    {
+        g_clear_list(
+            &(list_view->list_groups),
+            (GDestroyNotify) wintc_ctl_list_view_group_free
+        );
+    }
+
+    // Items are expected to be sorted by group already, a new group starts
+    // whenever the group changes from one item to the next
+    //
+    for (
+        GSequenceIter* iter =
+            g_sequence_get_begin_iter(list_view->seq_icons);
+        !g_sequence_iter_is_end(iter);
+        iter = g_sequence_iter_next(iter)
+    )
+    {
+        WinTCCtlListViewIcon* tile = g_sequence_get(iter);
+
+        if (
+            grouped &&
+            (!have_group || g_strcmp0(tile->group, cur_group) != 0)
+        )
+        {
+            if (have_group)
+            {
+                rows     = (n + cols - 1) / cols;
+                group_y += group_space + (rows * row_height);
+            }
+
+            cur_group  = tile->group;
+            have_group = TRUE;
+            n          = 0;
+
+            if (apply)
+            {
+                WinTCCtlListViewGroup* group =
+                    g_new0(WinTCCtlListViewGroup, 1);
+
+                group->title = g_strdup(cur_group);
+                group->y     = group_y;
+
+                list_view->list_groups =
+                    g_list_append(list_view->list_groups, group);
+            }
+        }
+
+        if (apply)
+        {
+            gint x = margin_x + ((n % cols) * TILE_WIDTH);
+            gint y = (n / cols) * row_height;
+            gint icon_size = details ? LIST_ICON_SIZE : TILE_ICON_SIZE;
+            gint label_offset = details ? LIST_ICON_SIZE + 2 : TILE_LABEL_OFFSET_X;
+
+            y += grouped ? group_y + (details ? 32 : TILE_GROUP_ITEMS_Y) :
+                margin_y;
+
+            tile->hitbox_icon.x      = x;
+            tile->hitbox_icon.y      = y;
+            tile->hitbox_icon.width  = icon_size;
+            tile->hitbox_icon.height = icon_size;
+            tile->hitbox_label.x     = x + label_offset;
+            tile->hitbox_label.y     = y + tile->tile_label_offset_y;
+        }
+
+        n++;
+    }
+
+    rows = (n + cols - 1) / cols;
+
+    if (grouped)
+    {
+        if (have_group)
+        {
+            height = group_y + group_space + (rows * row_height);
+        }
+    }
+    else if (n)
+    {
+        height = margin_y + (rows * row_height);
+    }
+
+    if (apply)
+    {
+        if (height != list_view->tiles_height)
+        {
+            list_view->tiles_height = height;
+            gtk_widget_queue_resize(GTK_WIDGET(list_view));
+        }
+
+        gtk_widget_queue_draw(GTK_WIDGET(list_view));
+    }
+
+    return height;
 }
 
 static void wintc_ctl_list_view_move_icon(
@@ -1745,6 +2348,155 @@ static void wintc_ctl_list_view_raise_icon(
         g_list_concat(el, list_view->list_icons);
 }
 
+static void wintc_ctl_list_view_render_details_header(
+    WinTCCtlListView* list_view,
+    cairo_t*          cr
+)
+{
+    GtkWidget* widget = GTK_WIDGET(list_view);
+    GtkWidgetPath* path = gtk_widget_path_copy(gtk_widget_get_path(widget));
+    GtkStyleContext* ctx = gtk_style_context_new();
+    PangoLayout* layout = gtk_widget_create_pango_layout(widget, NULL);
+    gint x = 0;
+
+    gint node = gtk_widget_path_append_type(path, GTK_TYPE_BUTTON);
+    gtk_widget_path_iter_set_object_name(path, node, "button");
+    gtk_style_context_set_screen(ctx, gtk_widget_get_screen(widget));
+    gtk_style_context_set_path(ctx, path);
+    gtk_style_context_set_parent(ctx, gtk_widget_get_style_context(widget));
+    gtk_widget_path_unref(path);
+
+    for (guint i = 0; list_view->details_titles && list_view->details_titles[i]; i++)
+    {
+        gint width = i == 0 ? DETAIL_NAME_WIDTH : DETAIL_COLUMN_WIDTH;
+
+        gtk_render_background(ctx, cr, x, 0, width, DETAIL_HEADER_HEIGHT);
+        gtk_render_frame(ctx, cr, x, 0, width, DETAIL_HEADER_HEIGHT);
+        pango_layout_set_text(layout, list_view->details_titles[i], -1);
+        pango_layout_set_width(layout, (width - 8) * PANGO_SCALE);
+        pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
+        gtk_render_layout(ctx, cr, x + 4, 2, layout);
+        x += width;
+    }
+
+    gint remaining = gtk_widget_get_allocated_width(GTK_WIDGET(list_view)) - x;
+    if (remaining > 0)
+    {
+        gtk_render_background(ctx, cr, x, 0, remaining, DETAIL_HEADER_HEIGHT);
+        gtk_render_frame(ctx, cr, x, 0, remaining, DETAIL_HEADER_HEIGHT);
+    }
+
+    g_object_unref(ctx);
+    g_object_unref(layout);
+}
+
+static void wintc_ctl_list_view_render_group_header(
+    WinTCCtlListView*      list_view,
+    WinTCCtlListViewGroup* group,
+    cairo_t*               cr
+)
+{
+    // The separator line under the header fades out from XP's group colour
+    //
+    cairo_pattern_t* pattern =
+        cairo_pattern_create_linear(
+            0.0f,
+            0.0f,
+            (gdouble) (TILE_GROUP_LINE_WIDTH + 1), // Last pixel isn't white
+            0.0f
+        );
+
+    cairo_pattern_add_color_stop_rgba(
+        pattern,
+        0.0f,
+        61.0f / 255.0f,
+        149.0f / 255.0f,
+        1.0f,
+        1.0f
+    );
+    cairo_pattern_add_color_stop_rgba(
+        pattern,
+        1.0f,
+        61.0f / 255.0f,
+        149.0f / 255.0f,
+        1.0f,
+        0.0f
+    );
+
+    cairo_save(cr);
+    cairo_rectangle(
+        cr,
+        0.0f,
+        (gdouble) (group->y + TILE_GROUP_LINE_Y),
+        (gdouble) TILE_GROUP_LINE_WIDTH,
+        1.0f
+    );
+    cairo_set_source(cr, pattern);
+    cairo_fill(cr);
+    cairo_restore(cr);
+
+    cairo_pattern_destroy(pattern);
+
+    // Header text
+    //
+    if (!(group->title) || !*(group->title))
+    {
+        return;
+    }
+
+    PangoLayout* layout =
+        wintc_ctl_list_view_create_tile_pango_layout(list_view, TRUE);
+
+    pango_layout_set_text(layout, group->title, -1);
+
+    cairo_set_source_rgb(cr, 0.0f, 0.0f, 0.0f);
+    cairo_move_to(
+        cr,
+        (gdouble) TILE_GROUP_HEADER_X,
+        (gdouble) (
+            group->y + TILE_GROUP_HEADER_BASELINE -
+            (pango_layout_get_baseline(layout) / PANGO_SCALE)
+        )
+    );
+
+    pango_cairo_show_layout(cr, layout);
+
+    g_object_unref(layout);
+}
+
+static void wintc_ctl_list_view_render_icon(
+    WinTCCtlListView*         list_view,
+    WinTCCtlListViewIcon*     icon,
+    cairo_t*                  cr,
+    WinTCCtlListViewIconStyle style,
+    gint                      offset_x,
+    gint                      offset_y
+)
+{
+    if (list_view->view_mode != WINTC_CTL_LIST_VIEW_MODE_LARGE_ICON)
+    {
+        wintc_ctl_list_view_render_tile(
+            list_view,
+            icon,
+            cr,
+            style,
+            offset_x,
+            offset_y
+        );
+    }
+    else
+    {
+        wintc_ctl_list_view_render_large_icon(
+            list_view,
+            icon,
+            cr,
+            style,
+            offset_x,
+            offset_y
+        );
+    }
+}
+
 static void wintc_ctl_list_view_render_large_icon(
     WinTCCtlListView*         list_view,
     WinTCCtlListViewIcon*     large_icon,
@@ -1809,9 +2561,24 @@ static void wintc_ctl_list_view_render_large_icon(
 
     // Icon label
     //
-    PangoLayout* layout = wintc_ctl_list_view_create_pango_layout(list_view);
+    gboolean full_label = style == WINTC_CTL_LIST_VIEW_ICON_STYLE_SELECTED;
+
+    PangoLayout* layout =
+        wintc_ctl_list_view_create_pango_layout(list_view, full_label);
 
     pango_layout_set_text(layout, large_icon->text, -1);
+
+    GdkRectangle rect_label  = large_icon->hitbox_label;
+    gint         render_off_x = large_icon->offset_label_render.x;
+
+    if (full_label)
+    {
+        rect_label.x      += (rect_label.width / 2) -
+                             (large_icon->label_full_width / 2);
+        rect_label.width   = large_icon->label_full_width;
+        rect_label.height  = large_icon->label_full_height;
+        render_off_x       = large_icon->label_full_offset_x;
+    }
 
     if (style == WINTC_CTL_LIST_VIEW_ICON_STYLE_REGULAR)
     {
@@ -1849,10 +2616,10 @@ static void wintc_ctl_list_view_render_large_icon(
         cairo_save(cr);
         cairo_rectangle(
             cr,
-            (gdouble) large_icon->hitbox_label.x + offset_x,
-            (gdouble) large_icon->hitbox_label.y + offset_y,
-            (gdouble) large_icon->hitbox_label.width,
-            (gdouble) large_icon->hitbox_label.height
+            (gdouble) rect_label.x + offset_x,
+            (gdouble) rect_label.y + offset_y,
+            (gdouble) rect_label.width,
+            (gdouble) rect_label.height
         );
         cairo_clip(cr);
         cairo_set_source_rgba(
@@ -1885,13 +2652,142 @@ static void wintc_ctl_list_view_render_large_icon(
 
     cairo_move_to(
         cr,
-        large_icon->hitbox_label.x +
-        offset_x - large_icon->offset_label_render.x,
-        large_icon->hitbox_label.y +
-        offset_y - large_icon->offset_label_render.y
+        rect_label.x + offset_x - render_off_x,
+        rect_label.y + offset_y - large_icon->offset_label_render.y
     );
 
     pango_cairo_show_layout(cr, layout);
+
+    g_object_unref(layout);
+}
+
+static void wintc_ctl_list_view_render_tile(
+    WinTCCtlListView*         list_view,
+    WinTCCtlListViewIcon*     tile,
+    cairo_t*                  cr,
+    WinTCCtlListViewIconStyle style,
+    gint                      offset_x,
+    gint                      offset_y
+)
+{
+    gdouble          alpha        = 1.0f;
+    cairo_surface_t* surface_icon = NULL;
+
+    if (!ICON_IS_COMMITTED(tile))
+    {
+        return;
+    }
+
+    if (style == WINTC_CTL_LIST_VIEW_ICON_STYLE_GHOSTED)
+    {
+        alpha = 0.5f;
+    }
+
+    // Icon itself, centred in case the theme didn't provide the right size
+    //
+    gdouble icon_x =
+        (gdouble) (
+            tile->hitbox_icon.x + offset_x +
+            ((tile->hitbox_icon.width - gdk_pixbuf_get_width(tile->icon)) / 2)
+        );
+    gdouble icon_y =
+        (gdouble) (
+            tile->hitbox_icon.y + offset_y +
+            ((tile->hitbox_icon.height - gdk_pixbuf_get_height(tile->icon)) / 2)
+        );
+
+    gdk_cairo_set_source_pixbuf(cr, tile->icon, icon_x, icon_y);
+
+    cairo_pattern_get_surface(
+        cairo_get_source(cr),
+        &surface_icon
+    );
+    cairo_surface_reference(surface_icon);
+
+    cairo_paint_with_alpha(cr, alpha);
+
+    // Selection highlight - same as large icons
+    //
+    GdkRGBA selected_color;
+
+    gtk_style_context_lookup_color(
+        gtk_widget_get_style_context(GTK_WIDGET(list_view)),
+        "theme_selected_bg_color",
+        &selected_color
+    );
+
+    if (style == WINTC_CTL_LIST_VIEW_ICON_STYLE_SELECTED)
+    {
+        cairo_save(cr);
+        cairo_set_source_rgba(
+            cr,
+            selected_color.red,
+            selected_color.green,
+            selected_color.blue,
+            0.5f
+        );
+        cairo_mask_surface(cr, surface_icon, icon_x, icon_y);
+        cairo_restore(cr);
+    }
+
+    cairo_surface_destroy(surface_icon);
+
+    // Label
+    //
+    PangoLayout* layout =
+        wintc_ctl_list_view_create_tile_pango_layout(list_view, FALSE);
+
+    pango_layout_set_text(layout, tile->text, -1);
+
+    gdouble label_x = (gdouble) (tile->hitbox_label.x + offset_x);
+    gdouble label_y = (gdouble) (tile->hitbox_label.y + offset_y);
+
+    if (style == WINTC_CTL_LIST_VIEW_ICON_STYLE_REGULAR)
+    {
+        cairo_set_source_rgb(cr, 0.0f, 0.0f, 0.0f);
+    }
+    else
+    {
+        cairo_save(cr);
+        cairo_rectangle(
+            cr,
+            label_x,
+            label_y,
+            (gdouble) tile->hitbox_label.width,
+            (gdouble) tile->hitbox_label.height
+        );
+        cairo_set_source_rgba(
+            cr,
+            selected_color.red,
+            selected_color.green,
+            selected_color.blue,
+            alpha
+        );
+        cairo_fill(cr);
+        cairo_restore(cr);
+
+        cairo_set_source_rgba(cr, 1.0f, 1.0f, 1.0f, alpha);
+    }
+
+    cairo_move_to(cr, label_x, label_y);
+    pango_cairo_show_layout(cr, layout);
+
+    if (list_view->view_mode == WINTC_CTL_LIST_VIEW_MODE_DETAILS &&
+        style != WINTC_CTL_LIST_VIEW_ICON_STYLE_GHOSTED &&
+        tile->details && list_view->details_titles)
+    {
+        guint count = g_strv_length(list_view->details_titles);
+        pango_layout_set_width(layout, (DETAIL_COLUMN_WIDTH - 8) * PANGO_SCALE);
+        cairo_set_source_rgb(cr, 0.0, 0.0, 0.0);
+
+        for (guint i = 0; i + 1 < count && tile->details[i]; i++)
+        {
+            pango_layout_set_text(layout, tile->details[i], -1);
+            cairo_move_to(cr, DETAIL_NAME_WIDTH + i * DETAIL_COLUMN_WIDTH + 4,
+                          label_y);
+            pango_cairo_show_layout(cr, layout);
+        }
+    }
 
     g_object_unref(layout);
 }
@@ -2011,6 +2907,48 @@ static void wintc_ctl_list_view_update_icon(
             text
         );
     }
+
+    gboolean group_changed = FALSE;
+
+    if (list_view->col_group > -1)
+    {
+        gchar* group = NULL;
+
+        gtk_tree_model_get(
+            list_view->model,
+            iter,
+            list_view->col_group, &group,
+            -1
+        );
+
+        group_changed = g_strcmp0(icon->group, group) != 0;
+        g_free(icon->group);
+        icon->group = group;
+    }
+
+    if (list_view->col_details > -1)
+    {
+        g_strfreev(icon->details);
+        gtk_tree_model_get(
+            list_view->model, iter, list_view->col_details, &(icon->details), -1
+        );
+    }
+
+    // An icon or text update changes its hitbox, but only a group change
+    // can move its neighbours.
+    //
+    if (
+        group_changed &&
+        (list_view->view_mode == WINTC_CTL_LIST_VIEW_MODE_TILE ||
+         list_view->view_mode == WINTC_CTL_LIST_VIEW_MODE_DETAILS) &&
+        gtk_widget_get_realized(GTK_WIDGET(list_view))
+    )
+    {
+        wintc_ctl_list_view_auto_arrange(
+            list_view,
+            g_sequence_get_begin_iter(list_view->seq_icons)
+        );
+    }
 }
 
 static void wintc_ctl_list_view_update_icon_text_shadow(
@@ -2020,7 +2958,7 @@ static void wintc_ctl_list_view_update_icon_text_shadow(
 {
     if (icon->surface_text_shadow)
     {
-        cairo_surface_destroy(icon->surface_text_shadow);
+        g_clear_pointer(&(icon->surface_text_shadow), cairo_surface_destroy);
     }
 
     if (!(icon->text))
@@ -2028,11 +2966,31 @@ static void wintc_ctl_list_view_update_icon_text_shadow(
         return;
     }
 
+    if (list_view->view_mode != WINTC_CTL_LIST_VIEW_MODE_LARGE_ICON)
+    {
+        wintc_ctl_list_view_update_tile_label(list_view, icon);
+        return;
+    }
+
     // Retrieve the extents for the text used for the shadow (ink extents) and
     // hitbox (logical extents)
     //
     PangoRectangle extents;
-    PangoLayout*   layout = wintc_ctl_list_view_create_pango_layout(list_view);
+    PangoRectangle extents_full;
+    PangoRectangle logical_full;
+    PangoLayout*   layout =
+        wintc_ctl_list_view_create_pango_layout(list_view, FALSE);
+    PangoLayout*   layout_full =
+        wintc_ctl_list_view_create_pango_layout(list_view, TRUE);
+
+    pango_layout_set_text(layout_full, icon->text, -1);
+    pango_layout_get_pixel_extents(layout_full, &extents_full, &logical_full);
+
+    icon->label_full_height   = logical_full.height;
+    icon->label_full_offset_x = extents_full.x;
+    icon->label_full_width    = logical_full.width;
+
+    g_object_unref(layout_full);
 
     pango_layout_set_text(layout, icon->text, -1);
 
@@ -2145,11 +3103,109 @@ static void wintc_ctl_list_view_update_icon_text_shadow(
     cairo_surface_mark_dirty(icon->surface_text_shadow);
 }
 
+static void wintc_ctl_list_view_update_tile_label(
+    WinTCCtlListView*     list_view,
+    WinTCCtlListViewIcon* icon
+)
+{
+    PangoRectangle logical;
+    PangoLayout*   layout =
+        wintc_ctl_list_view_create_tile_pango_layout(list_view, FALSE);
+
+    pango_layout_set_text(layout, icon->text, -1);
+    pango_layout_get_pixel_extents(layout, NULL, &logical);
+
+    // The highlight box is as tall as a GDI text line
+    //
+    logical.height =
+        MIN(
+            logical.height,
+            wintc_ctl_list_view_get_tile_label_height(list_view)
+        );
+
+    gboolean tiles = list_view->view_mode == WINTC_CTL_LIST_VIEW_MODE_TILE;
+
+    icon->tile_label_offset_y =
+        (tiles ? TILE_LABEL_BASELINE : 12) -
+        (pango_layout_get_baseline(layout) / PANGO_SCALE);
+
+    icon->hitbox_label.x = icon->hitbox_icon.x +
+        (tiles ? TILE_LABEL_OFFSET_X : LIST_ICON_SIZE + 2);
+    icon->hitbox_label.y      = icon->hitbox_icon.y + icon->tile_label_offset_y;
+    icon->hitbox_label.width  = logical.width;
+    icon->hitbox_label.height = logical.height;
+
+    g_object_unref(layout);
+}
+
+static gint wintc_ctl_list_view_get_tile_label_height(
+    WinTCCtlListView* list_view
+)
+{
+    // GDI rounds a font's ascent and descent from the outlines, whereas Pango
+    // rounds both up when metrics are hinted - for Tahoma 8pt that's 14px
+    // instead of XP's 13px, so measure the font unhinted
+    //
+    PangoContext* ctx_widget =
+        gtk_widget_get_pango_context(GTK_WIDGET(list_view));
+    PangoContext* ctx        =
+        pango_font_map_create_context(
+            pango_context_get_font_map(ctx_widget)
+        );
+
+    const cairo_font_options_t* options_widget =
+        pango_cairo_context_get_font_options(ctx_widget);
+    cairo_font_options_t*       options        =
+        cairo_font_options_create();
+
+    if (options_widget)
+    {
+        cairo_font_options_merge(options, options_widget);
+    }
+
+    cairo_font_options_set_hint_metrics(options, CAIRO_HINT_METRICS_OFF);
+
+    pango_cairo_context_set_font_options(ctx, options);
+    pango_cairo_context_set_resolution(
+        ctx,
+        pango_cairo_context_get_resolution(ctx_widget)
+    );
+
+    PangoFontMetrics* metrics =
+        pango_context_get_metrics(
+            ctx,
+            pango_context_get_font_description(ctx_widget),
+            NULL
+        );
+
+    gint height =
+        PANGO_PIXELS(
+            pango_font_metrics_get_ascent(metrics) +
+            pango_font_metrics_get_descent(metrics)
+        );
+
+    pango_font_metrics_unref(metrics);
+    cairo_font_options_destroy(options);
+    g_object_unref(ctx);
+
+    return height;
+}
+
+static void wintc_ctl_list_view_group_free(
+    WinTCCtlListViewGroup* group
+)
+{
+    g_free(group->title);
+    g_free(group);
+}
+
 static void wintc_ctl_list_view_icon_free(
     WinTCCtlListViewIcon* icon
 )
 {
-    g_object_unref(icon->icon);
+    g_clear_object(&(icon->icon));
+    g_free(icon->group);
+    g_strfreev(icon->details);
     g_free(icon->text);
 
     if (icon->surface_text_shadow)
@@ -2194,6 +3250,14 @@ static gboolean on_list_view_button_press_event(
 {
     GdkEventButton*   e         = (GdkEventButton*) event;
     WinTCCtlListView* list_view = WINTC_CTL_LIST_VIEW(widget);
+
+    // Clicking into the view gives it the keyboard focus (eg. after typing in
+    // the address bar), so Ctrl+C, Delete etc. work on the icons
+    //
+    if (!gtk_widget_has_focus(widget))
+    {
+        gtk_widget_grab_focus(widget);
+    }
 
     if (e->button != GDK_BUTTON_PRIMARY)
     {
@@ -2464,25 +3528,7 @@ static gboolean on_list_view_key_press_event(
             GDK_CONTROL_MASK
     )
     {
-        g_clear_list(&(list_view->list_selected), NULL);
-
-        for (
-            GSequenceIter* iter =
-                g_sequence_get_begin_iter(list_view->seq_icons);
-            !g_sequence_iter_is_end(iter);
-            iter = g_sequence_iter_next(iter)
-        )
-        {
-            list_view->list_selected =
-                g_list_prepend(
-                    list_view->list_selected,
-                    g_sequence_get(iter)
-                );
-        }
-
-        list_view->list_selected = g_list_reverse(list_view->list_selected);
-
-        gtk_widget_queue_draw(widget);
+        wintc_ctl_list_view_select_all(list_view);
 
         return TRUE;
     }
@@ -2663,6 +3709,15 @@ static void on_list_view_realize(
 
         large_icon->realize_idx = -1;
     }
+
+    if (list_view->view_mode == WINTC_CTL_LIST_VIEW_MODE_TILE ||
+        list_view->view_mode == WINTC_CTL_LIST_VIEW_MODE_DETAILS)
+    {
+        wintc_ctl_list_view_auto_arrange(
+            list_view,
+            g_sequence_get_begin_iter(list_view->seq_icons)
+        );
+    }
 }
 
 static void on_model_row_changed(
@@ -2743,7 +3798,7 @@ static void on_model_row_deleted(
 
     wintc_ctl_list_view_icon_free(large_icon);
 
-    if (list_view->auto_arrange)
+    if (wintc_ctl_list_view_is_arranged(list_view))
     {
         wintc_ctl_list_view_auto_arrange(
             list_view,
@@ -2821,4 +3876,13 @@ static void on_model_rows_reordered(
 
     g_sequence_free(list_view->seq_icons);
     list_view->seq_icons = seq;
+
+    if (list_view->view_mode == WINTC_CTL_LIST_VIEW_MODE_TILE ||
+        list_view->view_mode == WINTC_CTL_LIST_VIEW_MODE_DETAILS)
+    {
+        wintc_ctl_list_view_auto_arrange(
+            list_view,
+            g_sequence_get_begin_iter(list_view->seq_icons)
+        );
+    }
 }
