@@ -158,6 +158,12 @@ static void wintc_ctl_list_view_move_icon(
     gint                  x,
     gint                  y
 );
+static void wintc_ctl_list_view_select_range(
+    WinTCCtlListView*     list_view,
+    WinTCCtlListViewIcon* icon_from,
+    WinTCCtlListViewIcon* icon_to,
+    gboolean              keep_selection
+);
 static void wintc_ctl_list_view_raise_icon(
     WinTCCtlListView*     list_view,
     WinTCCtlListViewIcon* icon
@@ -335,6 +341,8 @@ struct _WinTCCtlListView
     gboolean              hit_in_widget;
 
     WinTCCtlListViewIcon* hit_icon_last;
+
+    WinTCCtlListViewIcon* select_anchor;
 
     // DND stuff
     //
@@ -1354,6 +1362,8 @@ static void wintc_ctl_list_view_detach_from_model(
     g_clear_list(&(list_view->list_selected), NULL);
     g_sequence_free(list_view->seq_icons);
 
+    list_view->select_anchor = NULL;
+
     g_clear_list(
         &(list_view->list_icons),
         (GDestroyNotify) wintc_ctl_list_view_icon_free
@@ -1671,6 +1681,55 @@ static void wintc_ctl_list_view_move_icon(
     //        bounds
     //
     gtk_widget_queue_resize(GTK_WIDGET(list_view));
+}
+
+static void wintc_ctl_list_view_select_range(
+    WinTCCtlListView*     list_view,
+    WinTCCtlListViewIcon* icon_from,
+    WinTCCtlListViewIcon* icon_to,
+    gboolean              keep_selection
+)
+{
+    // Select everything between the two icons (inclusive), in item order
+    //
+    gboolean in_range = FALSE;
+
+    if (!keep_selection)
+    {
+        g_clear_list(&(list_view->list_selected), NULL);
+    }
+
+    for (
+        GSequenceIter* iter = g_sequence_get_begin_iter(list_view->seq_icons);
+        !g_sequence_iter_is_end(iter);
+        iter = g_sequence_iter_next(iter)
+    )
+    {
+        WinTCCtlListViewIcon* icon   = g_sequence_get(iter);
+        gboolean              is_end =
+            icon == icon_from || icon == icon_to;
+
+        if (!is_end && !in_range)
+        {
+            continue;
+        }
+
+        if (!g_list_find(list_view->list_selected, icon))
+        {
+            list_view->list_selected =
+                g_list_append(list_view->list_selected, icon);
+        }
+
+        if (is_end)
+        {
+            if (in_range || icon_from == icon_to)
+            {
+                break;
+            }
+
+            in_range = TRUE;
+        }
+    }
 }
 
 static void wintc_ctl_list_view_raise_icon(
@@ -2176,29 +2235,70 @@ static gboolean on_list_view_button_press_event(
 
     // Update the selection state for whether we hit the icon or not
     //
+    // NOTE: Same as Windows - Ctrl adds or removes the item, Shift selects
+    //       everything from the item clicked last up to this one
+    //
+    GdkModifierType mods  = e->state & gtk_accelerator_get_default_mod_mask();
+    gboolean        ctrl  = (mods & GDK_CONTROL_MASK) != 0;
+    gboolean        shift = (mods & GDK_SHIFT_MASK)   != 0;
+
     if (list_view->hit_icon)
     {
-        if (
-            !list_view->list_selected ||
-            !g_list_find(
+        GList* el_selected =
+            g_list_find(
                 list_view->list_selected,
                 list_view->hit_icon
-            )
-        )
-        {
-            g_clear_list(&(list_view->list_selected), NULL);
+            );
 
-            list_view->list_selected =
-                g_list_append(
-                    list_view->list_selected,
-                    list_view->hit_icon
-                );
+        if (shift && list_view->select_anchor)
+        {
+            wintc_ctl_list_view_select_range(
+                list_view,
+                list_view->select_anchor,
+                list_view->hit_icon,
+                ctrl
+            );
+        }
+        else if (ctrl)
+        {
+            if (el_selected)
+            {
+                list_view->list_selected =
+                    g_list_delete_link(list_view->list_selected, el_selected);
+            }
+            else
+            {
+                list_view->list_selected =
+                    g_list_append(
+                        list_view->list_selected,
+                        list_view->hit_icon
+                    );
+            }
+
+            list_view->select_anchor = list_view->hit_icon;
+        }
+        else
+        {
+            if (!el_selected)
+            {
+                g_clear_list(&(list_view->list_selected), NULL);
+
+                list_view->list_selected =
+                    g_list_append(
+                        list_view->list_selected,
+                        list_view->hit_icon
+                    );
+            }
+
+            list_view->select_anchor = list_view->hit_icon;
         }
     }
-    else
+    else if (!ctrl && !shift)
     {
         g_clear_list(&(list_view->list_selected), NULL);
     }
+
+    gtk_widget_queue_draw(widget);
 
     return TRUE;
 }
@@ -2238,6 +2338,25 @@ static gboolean on_list_view_button_release_event(
     }
     else
     {
+        // Clicking one of several selected items without dragging leaves
+        // just that one selected, same as Windows
+        //
+        GdkModifierType mods =
+            e->state & gtk_accelerator_get_default_mod_mask();
+
+        if (
+            list_view->hit_icon &&
+            !(mods & (GDK_CONTROL_MASK | GDK_SHIFT_MASK)) &&
+            list_view->list_selected &&
+            list_view->list_selected->next
+        )
+        {
+            g_clear_list(&(list_view->list_selected), NULL);
+
+            list_view->list_selected =
+                g_list_append(NULL, list_view->hit_icon);
+        }
+
         // Didn't drag? Store hit icon for a potential double-click
         //
         list_view->hit_icon_last = list_view->hit_icon;
@@ -2336,6 +2455,37 @@ static gboolean on_list_view_key_press_event(
 {
     WinTCCtlListView* list_view = WINTC_CTL_LIST_VIEW(widget);
     GdkEventKey*      e         = (GdkEventKey*) event;
+
+    // Ctrl+A selects everything
+    //
+    if (
+        e->keyval == GDK_KEY_a &&
+        (e->state & gtk_accelerator_get_default_mod_mask()) ==
+            GDK_CONTROL_MASK
+    )
+    {
+        g_clear_list(&(list_view->list_selected), NULL);
+
+        for (
+            GSequenceIter* iter =
+                g_sequence_get_begin_iter(list_view->seq_icons);
+            !g_sequence_iter_is_end(iter);
+            iter = g_sequence_iter_next(iter)
+        )
+        {
+            list_view->list_selected =
+                g_list_prepend(
+                    list_view->list_selected,
+                    g_sequence_get(iter)
+                );
+        }
+
+        list_view->list_selected = g_list_reverse(list_view->list_selected);
+
+        gtk_widget_queue_draw(widget);
+
+        return TRUE;
+    }
 
     if (e->keyval == GDK_KEY_Return)
     {
@@ -2584,6 +2734,11 @@ static void on_model_row_deleted(
     {
         list_view->list_selected =
             g_list_delete_link(list_view->list_selected, el_selected);
+    }
+
+    if (list_view->select_anchor == large_icon)
+    {
+        list_view->select_anchor = NULL;
     }
 
     wintc_ctl_list_view_icon_free(large_icon);
