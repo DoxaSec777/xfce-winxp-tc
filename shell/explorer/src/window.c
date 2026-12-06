@@ -2145,13 +2145,34 @@ static void on_listview_browser_event_after(
     // NOTE: Using event-after because the list view stops the release
     //       events
     //
+    WinTCExplorerWindow* wnd = WINTC_EXPLORER_WINDOW(user_data);
+
     switch (event->type)
     {
         case GDK_BUTTON_RELEASE:
         case GDK_KEY_RELEASE:
-            wintc_explorer_window_update_file_menu(
-                WINTC_EXPLORER_WINDOW(user_data)
-            );
+            wintc_explorer_window_update_file_menu(wnd);
+            break;
+
+        // Delete key deletes the selection, same as File -> Delete
+        //
+        case GDK_KEY_PRESS:
+            if (
+                ((GdkEventKey*) event)->keyval == GDK_KEY_Delete &&
+                wnd->view_actions &&
+                g_action_group_get_action_enabled(
+                    wnd->view_actions,
+                    "delete"
+                )
+            )
+            {
+                g_action_group_activate_action(
+                    wnd->view_actions,
+                    "delete",
+                    NULL
+                );
+            }
+
             break;
 
         default:
