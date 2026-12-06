@@ -1,0 +1,24 @@
+/**
+ * wintc-explorer-adrbar.scss - Theme Base Explorer Address Bar Styles
+ *
+ * This source-code is part of Windows XP stuff for XFCE:
+ * <<https://www.oddmatics.uk>>
+ *
+ * Author(s): Rory Fewell <roryf@oddmatics.uk>
+ */
+
+// The Address Bar shows the folder icon right in front of the text like XP's
+// ComboBoxEx, and its text sits a pixel lower than in a plain entry
+//
+.wintc-address-bar entry
+{
+    padding-left: 2px;
+    padding-top:  2px;
+
+    image.left
+    {
+        margin-bottom: 1px;
+        margin-right:  4px;
+        margin-top:    -1px; // Undo the text's offset
+    }
+}
