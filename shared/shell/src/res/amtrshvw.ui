@@ -13,6 +13,7 @@
       <item>
         <attribute name="label">Restore all items</attribute>
         <attribute name="icon">document-revert</attribute> <!-- TEMP ICON -->
+        <attribute name="operation" type="i">101</attribute>
       </item>
     </section>
 

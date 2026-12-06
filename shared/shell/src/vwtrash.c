@@ -152,6 +152,29 @@ static WinTCShextViewItem* wintc_sh_view_trash_get_view_item(
     guint             item_hash
 );
 
+static void wintc_sh_view_trash_empty(
+    WinTCShViewTrash* view_trash,
+    GtkWindow*        wnd
+);
+static void wintc_sh_view_trash_restore(
+    WinTCShViewTrash* view_trash,
+    GList*            list_hashes,
+    GtkWindow*        wnd
+);
+
+static gboolean shopr_empty(
+    WinTCIShextView*     view,
+    WinTCShextOperation* operation,
+    GtkWindow*           wnd,
+    GError**             error
+);
+static gboolean shopr_restore_all(
+    WinTCIShextView*     view,
+    WinTCShextOperation* operation,
+    GtkWindow*           wnd,
+    GError**             error
+);
+
 void action_cut(
     GSimpleAction* action,
     GVariant*      parameter,
@@ -849,17 +872,32 @@ static void wintc_sh_view_trash_refresh_items(
 }
 
 static WinTCShextOperation* wintc_sh_view_trash_spawn_operation(
-    WINTC_UNUSED(WinTCIShextView* view),
-    WINTC_UNUSED(gint operation_id),
+    WinTCIShextView* view,
+    gint             operation_id,
     GList*           targets,
     GError**         error
 )
 {
     // Spawn op
     //
+    WinTCShextOperation* ret = g_new(WinTCShextOperation, 1);
+
+    ret->view = view;
+    ret->priv = NULL;
+
     switch (operation_id)
     {
+        case SHEXT_CUSTOM_OP_EMPTY:
+            ret->func = shopr_empty;
+            break;
+
+        case SHEXT_CUSTOM_OP_RESTORE:
+            ret->func = shopr_restore_all;
+            break;
+
         default:
+            g_clear_pointer(&ret, g_free);
+
             g_set_error(
                 error,
                 wintc_general_error_quark(),
@@ -873,7 +911,7 @@ static WinTCShextOperation* wintc_sh_view_trash_spawn_operation(
 
     g_clear_list(&targets, NULL);
 
-    return NULL;
+    return ret;
 }
 
 static void wintc_sh_view_trash_update_actions(
@@ -985,6 +1023,163 @@ static WinTCShextViewItem* wintc_sh_view_trash_get_view_item(
         );
 }
 
+static void wintc_sh_view_trash_empty(
+    WinTCShViewTrash* view_trash,
+    GtkWindow*        wnd
+)
+{
+    guint num_items = g_hash_table_size(view_trash->map_entries);
+
+    if (!num_items)
+    {
+        return;
+    }
+
+    // Windows has its own question for emptying the bin - with just the one
+    // item, the operation asks about it by name instead
+    //
+    // FIXME: Localise
+    //
+    if (
+        num_items > 1 &&
+        wintc_messagebox_show(
+            wnd,
+            "Are you sure you want to delete all of the items in the Recycle "
+            "Bin?",
+            "Confirm Multiple File Delete",
+            WINTC_BUTTONS_YES_NO,
+            WINTC_MESSAGE_QUESTION
+        ) != WINTC_RESPONSE_YES
+    )
+    {
+        return;
+    }
+
+    // Convert all the entries into paths for deletion
+    //
+    GList* list_hashes  = g_hash_table_get_keys(view_trash->map_entries);
+    GList* list_targets =
+        wintc_sh_view_trash_convert_list_hashes(
+            view_trash,
+            list_hashes
+        );
+
+    g_list_free(list_hashes);
+
+    // Set up and execute the delete operation
+    //
+    WinTCShFSOperation* op =
+        wintc_sh_fs_operation_new(
+            list_targets,
+            NULL,
+            WINTC_SH_FS_OPERATION_DELETE
+        );
+
+    wintc_sh_fs_operation_set_confirm(op, num_items == 1);
+
+    g_signal_connect(
+        op,
+        "done",
+        G_CALLBACK(on_fs_operation_done_with_sound),
+        list_targets
+    );
+
+    wintc_sh_fs_operation_do(op, wnd);
+}
+
+static void wintc_sh_view_trash_restore(
+    WinTCShViewTrash* view_trash,
+    GList*            list_hashes,
+    GtkWindow*        wnd
+)
+{
+    //
+    // FIXME: FSOP cannot do a restore, since each src->dest is different so
+    //        we're just doing a simple set of moves here, single threaded
+    //
+    GError*  error   = NULL;
+    GList*   list_targets;
+    gboolean success = TRUE;
+
+    list_targets =
+        wintc_sh_view_trash_convert_list_hashes(
+            view_trash,
+            list_hashes
+        );
+
+    for (GList* iter = list_targets; iter; iter = iter->next)
+    {
+        const gchar* uri = (gchar*) iter->data;
+
+        GFile*     file = g_file_new_for_uri(uri);
+        GFileInfo* info = g_file_query_info(
+                              file,
+                              G_FILE_ATTRIBUTE_TRASH_ORIG_PATH,
+                              G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS,
+                              NULL,
+                              NULL
+                          );
+
+        const gchar* orig_path = g_file_info_get_attribute_byte_string(
+                                     info,
+                                     G_FILE_ATTRIBUTE_TRASH_ORIG_PATH
+                                 );
+        GFile*       dest      = g_file_new_for_path(orig_path);
+
+        success =
+            g_file_move(
+                file,
+                dest,
+                G_FILE_COPY_NOFOLLOW_SYMLINKS | G_FILE_COPY_ALL_METADATA,
+                NULL,
+                NULL,
+                NULL,
+                &error
+            );
+
+        g_object_unref(dest);
+        g_object_unref(info);
+        g_object_unref(file);
+
+        if (!success)
+        {
+            wintc_display_error_and_clear(&error, wnd);
+            break;
+        }
+    }
+
+    g_list_free_full(list_targets, (GDestroyNotify) g_free);
+}
+
+static gboolean shopr_empty(
+    WinTCIShextView*     view,
+    WINTC_UNUSED(WinTCShextOperation* operation),
+    GtkWindow*           wnd,
+    WINTC_UNUSED(GError** error)
+)
+{
+    wintc_sh_view_trash_empty(WINTC_SH_VIEW_TRASH(view), wnd);
+    return TRUE;
+}
+
+static gboolean shopr_restore_all(
+    WinTCIShextView*     view,
+    WINTC_UNUSED(WinTCShextOperation* operation),
+    GtkWindow*           wnd,
+    WINTC_UNUSED(GError** error)
+)
+{
+    WinTCShViewTrash* view_trash  = WINTC_SH_VIEW_TRASH(view);
+    GList*            list_hashes =
+        g_hash_table_get_keys(view_trash->map_entries);
+
+    wintc_sh_view_trash_restore(view_trash, list_hashes, wnd);
+
+    g_list_free(list_hashes);
+
+    return TRUE;
+}
+
 //
 // CALLBACKS
 //
@@ -1058,66 +1253,12 @@ void action_empty(
     gpointer user_data
 )
 {
-    WinTCShViewActions* ctx        = (WinTCShViewActions*) user_data;
-    WinTCShViewTrash*   view_trash = WINTC_SH_VIEW_TRASH(ctx->view);
+    WinTCShViewActions* ctx = (WinTCShViewActions*) user_data;
 
-    guint num_items = g_hash_table_size(view_trash->map_entries);
-
-    if (!num_items)
-    {
-        return;
-    }
-
-    // Windows has its own question for emptying the bin - with just the one
-    // item, the operation asks about it by name instead
-    //
-    // FIXME: Localise
-    //
-    if (
-        num_items > 1 &&
-        wintc_messagebox_show(
-            ctx->wnd,
-            "Are you sure you want to delete all of the items in the Recycle "
-            "Bin?",
-            "Confirm Multiple File Delete",
-            WINTC_BUTTONS_YES_NO,
-            WINTC_MESSAGE_QUESTION
-        ) != WINTC_RESPONSE_YES
-    )
-    {
-        return;
-    }
-
-    // Convert all the entries into paths for deletion
-    //
-    GList* list_hashes  = g_hash_table_get_keys(view_trash->map_entries);
-    GList* list_targets =
-        wintc_sh_view_trash_convert_list_hashes(
-            view_trash,
-            list_hashes
-        );
-
-    g_list_free(list_hashes);
-
-    // Set up and execute the delete operation
-    //
-    WinTCShFSOperation* op =
-        wintc_sh_fs_operation_new(
-            list_targets,
-            NULL,
-            WINTC_SH_FS_OPERATION_DELETE
-        );
-
-    wintc_sh_fs_operation_set_confirm(op, num_items == 1);
-
-    g_signal_connect(
-        op,
-        "done",
-        G_CALLBACK(on_fs_operation_done_with_sound),
-        list_targets
+    wintc_sh_view_trash_empty(
+        WINTC_SH_VIEW_TRASH(ctx->view),
+        ctx->wnd
     );
-
-    wintc_sh_fs_operation_do(op, ctx->wnd);
 }
 
 void action_paste(
@@ -1150,65 +1291,13 @@ void action_restore(
     gpointer user_data
 )
 {
-    WinTCShViewActions* ctx        = (WinTCShViewActions*) user_data;
-    WinTCShViewTrash*   view_trash = WINTC_SH_VIEW_TRASH(ctx->view);
+    WinTCShViewActions* ctx = (WinTCShViewActions*) user_data;
 
-    //
-    // FIXME: FSOP cannot do a restore, since each src->dest is different so
-    //        we're just doing a simple set of moves here, single threaded
-    //
-    GError*  error   = NULL;
-    GList*   list_targets;
-    gboolean success = TRUE;
-
-    list_targets =
-        wintc_sh_view_trash_convert_list_hashes(
-            view_trash,
-            ctx->targets
-        );
-
-    for (GList* iter = list_targets; iter; iter = iter->next)
-    {
-        const gchar* uri = (gchar*) iter->data;
-
-        GFile*     file = g_file_new_for_uri(uri);
-        GFileInfo* info = g_file_query_info(
-                              file,
-                              G_FILE_ATTRIBUTE_TRASH_ORIG_PATH,
-                              G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS,
-                              NULL,
-                              NULL
-                          );
-
-        const gchar* orig_path = g_file_info_get_attribute_byte_string(
-                                     info,
-                                     G_FILE_ATTRIBUTE_TRASH_ORIG_PATH
-                                 );
-        GFile*       dest      = g_file_new_for_path(orig_path);
-
-        success =
-            g_file_move(
-                file,
-                dest,
-                G_FILE_COPY_NOFOLLOW_SYMLINKS | G_FILE_COPY_ALL_METADATA,
-                NULL,
-                NULL,
-                NULL,
-                &error
-            );
-
-        g_object_unref(dest);
-        g_object_unref(info);
-        g_object_unref(file);
-
-        if (!success)
-        {
-            wintc_display_error_and_clear(&error, NULL);
-            break;
-        }
-    }
-
-    g_list_free_full(list_targets, (GDestroyNotify) g_free);
+    wintc_sh_view_trash_restore(
+        WINTC_SH_VIEW_TRASH(ctx->view),
+        ctx->targets,
+        ctx->wnd
+    );
 }
 
 static void on_file_monitor_changed(
