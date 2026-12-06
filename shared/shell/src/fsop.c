@@ -86,6 +86,9 @@ static gboolean wintc_sh_fs_operation_check_destination(
     WinTCShFSOperation* fs_operation,
     GError**            error
 );
+static gboolean wintc_sh_fs_operation_confirm_delete(
+    WinTCShFSOperation* fs_operation
+);
 static void wintc_sh_fs_operation_display_error_and_clear(
     WinTCShFSOperation* fs_operation,
     GError**            error
@@ -192,6 +195,9 @@ typedef struct _WinTCShFSOperation
     guint                  id_timeout_show_ui;
     GList*                 iter_op;
     GList*                 list_files;
+    gchar*                 first_target;
+    gint                   num_targets;
+    gboolean               no_confirm;
     GHashTable*            map_targets;
     GHashTable*            map_sizes;
     GSList*                list_merge_dirs;
@@ -361,6 +367,16 @@ static void wintc_sh_fs_operation_constructed(
     //        deletion
     //
 
+    // Remember what the user actually picked, before any dirs are expanded
+    //
+    fs_operation->num_targets = g_list_length(fs_operation->list_files);
+
+    if (fs_operation->list_files)
+    {
+        fs_operation->first_target =
+            g_strdup((gchar*) fs_operation->list_files->data);
+    }
+
     // If the operation is a permanent delete, any dirs must be expanded
     //
     if (fs_operation->operation_kind == WINTC_SH_FS_OPERATION_DELETE)
@@ -407,6 +423,7 @@ static void wintc_sh_fs_operation_finalize(
     WinTCShFSOperation* fs_operation = WINTC_SH_FS_OPERATION(object);
 
     g_free(fs_operation->dest);
+    g_free(fs_operation->first_target);
     g_clear_pointer(&(fs_operation->map_targets), g_hash_table_unref);
     g_clear_pointer(&(fs_operation->map_sizes), g_hash_table_unref);
     g_slist_free_full(
@@ -547,6 +564,21 @@ void wintc_sh_fs_operation_do(
         return;
     }
 
+    // Windows asks before deleting anything
+    //
+    if (
+        (
+            fs_operation->operation_kind == WINTC_SH_FS_OPERATION_TRASH ||
+            fs_operation->operation_kind == WINTC_SH_FS_OPERATION_DELETE
+        ) &&
+        !(fs_operation->no_confirm) &&
+        !wintc_sh_fs_operation_confirm_delete(fs_operation)
+    )
+    {
+        wintc_sh_fs_operation_finish(fs_operation);
+        return;
+    }
+
     // Create new cancellable for this op
     //
     fs_operation->cancellable = g_cancellable_new();
@@ -583,6 +615,17 @@ void wintc_sh_fs_operation_do(
     }
 
     wintc_sh_fs_operation_begin(fs_operation);
+}
+
+void wintc_sh_fs_operation_set_confirm(
+    WinTCShFSOperation* fs_operation,
+    gboolean            confirm
+)
+{
+    // NOTE: For callers that have already asked the user themselves, like
+    //       emptying the Recycle Bin
+    //
+    fs_operation->no_confirm = !confirm;
 }
 
 //
@@ -1047,6 +1090,110 @@ static gboolean wintc_sh_fs_operation_check_destination(
     }
 
     return TRUE;
+}
+
+static gboolean wintc_sh_fs_operation_confirm_delete(
+    WinTCShFSOperation* fs_operation
+)
+{
+    // Same wording as Windows
+    //
+    // FIXME: Localise
+    //
+    // FIXME: Windows uses its own icons for these (recycle bin, file with a
+    //        red exclamation mark) - the message box only does the standard
+    //        ones
+    //
+    gboolean     is_trash =
+        fs_operation->operation_kind == WINTC_SH_FS_OPERATION_TRASH;
+    const gchar* caption;
+    gchar*       text;
+
+    if (fs_operation->num_targets > 1)
+    {
+        caption = "Confirm Multiple File Delete";
+        text    =
+            g_strdup_printf(
+                is_trash ?
+                    "Are you sure you want to send these %d items to the "
+                    "Recycle Bin?" :
+                    "Are you sure you want to delete these %d items?",
+                fs_operation->num_targets
+            );
+    }
+    else
+    {
+        GFile*     file = get_g_file_for_target(fs_operation->first_target);
+        GFileInfo* info;
+        gboolean   is_dir;
+        gchar*     name;
+
+        info =
+            g_file_query_info(
+                file,
+                G_FILE_ATTRIBUTE_STANDARD_DISPLAY_NAME ","
+                G_FILE_ATTRIBUTE_STANDARD_TYPE,
+                G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS,
+                NULL,
+                NULL
+            );
+
+        if (info)
+        {
+            name   = g_strdup(g_file_info_get_display_name(info));
+            is_dir =
+                g_file_info_get_file_type(info) == G_FILE_TYPE_DIRECTORY;
+
+            g_object_unref(info);
+        }
+        else
+        {
+            name   = g_file_get_basename(file);
+            is_dir = FALSE;
+        }
+
+        if (is_dir)
+        {
+            caption = "Confirm Folder Delete";
+            text    =
+                g_strdup_printf(
+                    is_trash ?
+                        "Are you sure you want to remove the folder '%s' and "
+                        "move all its contents to the Recycle Bin?" :
+                        "Are you sure you want to remove the folder '%s' and "
+                        "all its contents?",
+                    name
+                );
+        }
+        else
+        {
+            caption = "Confirm File Delete";
+            text    =
+                g_strdup_printf(
+                    is_trash ?
+                        "Are you sure you want to send '%s' to the Recycle "
+                        "Bin?" :
+                        "Are you sure you want to delete '%s'?",
+                    name
+                );
+        }
+
+        g_free(name);
+        g_object_unref(file);
+    }
+
+    WinTCResponseType response =
+        wintc_messagebox_show(
+            GTK_WINDOW(fs_operation->wnd_topmost),
+            text,
+            caption,
+            WINTC_BUTTONS_YES_NO,
+            WINTC_MESSAGE_QUESTION
+        );
+
+    g_free(text);
+
+    return response == WINTC_RESPONSE_YES;
 }
 
 static void wintc_sh_fs_operation_display_error_and_clear(

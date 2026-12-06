@@ -1061,6 +1061,33 @@ void action_empty(
     WinTCShViewActions* ctx        = (WinTCShViewActions*) user_data;
     WinTCShViewTrash*   view_trash = WINTC_SH_VIEW_TRASH(ctx->view);
 
+    guint num_items = g_hash_table_size(view_trash->map_entries);
+
+    if (!num_items)
+    {
+        return;
+    }
+
+    // Windows has its own question for emptying the bin - with just the one
+    // item, the operation asks about it by name instead
+    //
+    // FIXME: Localise
+    //
+    if (
+        num_items > 1 &&
+        wintc_messagebox_show(
+            ctx->wnd,
+            "Are you sure you want to delete all of the items in the Recycle "
+            "Bin?",
+            "Confirm Multiple File Delete",
+            WINTC_BUTTONS_YES_NO,
+            WINTC_MESSAGE_QUESTION
+        ) != WINTC_RESPONSE_YES
+    )
+    {
+        return;
+    }
+
     // Convert all the entries into paths for deletion
     //
     GList* list_hashes  = g_hash_table_get_keys(view_trash->map_entries);
@@ -1080,6 +1107,8 @@ void action_empty(
             NULL,
             WINTC_SH_FS_OPERATION_DELETE
         );
+
+    wintc_sh_fs_operation_set_confirm(op, num_items == 1);
 
     g_signal_connect(
         op,

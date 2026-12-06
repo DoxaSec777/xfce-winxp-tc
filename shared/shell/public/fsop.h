@@ -43,4 +43,9 @@ void wintc_sh_fs_operation_do(
     GtkWindow*          wnd
 );
 
+void wintc_sh_fs_operation_set_confirm(
+    WinTCShFSOperation* fs_operation,
+    gboolean            confirm
+);
+
 #endif
