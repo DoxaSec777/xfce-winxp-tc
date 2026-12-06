@@ -158,6 +158,15 @@ struct _WinTCIShextViewInterface
         GActionGroup*    actions,
         GList*           items
     );
+
+    //
+    // Optional methods - kept at the end so that views built against an
+    // older interface still line up
+    //
+    const gchar* (*get_item_group) (
+        WinTCIShextView* view,
+        guint            item_hash
+    );
 };
 
 //
@@ -209,6 +218,10 @@ const gchar* wintc_ishext_view_get_display_name(
 );
 const gchar* wintc_ishext_view_get_icon_name(
     WinTCIShextView* view
+);
+const gchar* wintc_ishext_view_get_item_group(
+    WinTCIShextView* view,
+    guint            item_hash
 );
 GList* wintc_ishext_view_get_items(
     WinTCIShextView* view
@@ -269,6 +282,9 @@ void _wintc_ishext_view_refreshing(
 );
 
 GCompareFunc wintc_ishext_view_get_sort_func(
+    WinTCIShextView* view
+);
+gboolean wintc_ishext_view_has_item_groups(
     WinTCIShextView* view
 );
 

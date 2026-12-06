@@ -62,6 +62,21 @@ static void wintc_ishext_shell_window_default_init(
 //
 // INTERFACE METHODS
 //
+WinTCIShextView* wintc_ishext_shell_window_get_current_view(
+    WinTCIShextShellWindow* shwnd
+)
+{
+    WinTCIShextShellWindowInterface* iface =
+        WINTC_ISHEXT_SHELL_WINDOW_GET_IFACE(shwnd);
+
+    if (!(iface->get_current_view))
+    {
+        return NULL;
+    }
+
+    return iface->get_current_view(shwnd);
+}
+
 void wintc_ishext_shell_window_get_location(
     WinTCIShextShellWindow* shwnd,
     WinTCShextPathInfo*     path_info

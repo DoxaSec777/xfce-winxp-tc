@@ -208,6 +208,22 @@ const gchar* wintc_ishext_view_get_icon_name(
     return iface->get_icon_name(view);
 }
 
+const gchar* wintc_ishext_view_get_item_group(
+    WinTCIShextView* view,
+    guint            item_hash
+)
+{
+    WinTCIShextViewInterface* iface =
+        WINTC_ISHEXT_VIEW_GET_IFACE(view);
+
+    if (!(iface->get_item_group))
+    {
+        return NULL;
+    }
+
+    return iface->get_item_group(view, item_hash);
+}
+
 GList* wintc_ishext_view_get_items(
     WinTCIShextView* view
 )
@@ -409,6 +425,16 @@ GCompareFunc wintc_ishext_view_get_sort_func(
     return ((GCompareFunc) _wintc_ishext_view_sort_func);
 }
 // END HACKY SORT FUNC
+
+gboolean wintc_ishext_view_has_item_groups(
+    WinTCIShextView* view
+)
+{
+    WinTCIShextViewInterface* iface =
+        WINTC_ISHEXT_VIEW_GET_IFACE(view);
+
+    return iface->get_item_group != NULL;
+}
 
 void wintc_shext_path_info_demangle_uri(
     WinTCShextPathInfo* path_info,

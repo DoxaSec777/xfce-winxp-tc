@@ -65,11 +65,20 @@ struct _WinTCIShextShellWindowInterface
         const gchar*            path,
         GError**                error
     );
+
+    // Optional
+    //
+    WinTCIShextView* (*get_current_view) (
+        WinTCIShextShellWindow* shwnd
+    );
 };
 
 //
 // INTERFACE METHODS
 //
+WinTCIShextView* wintc_ishext_shell_window_get_current_view(
+    WinTCIShextShellWindow* shwnd
+);
 void wintc_ishext_shell_window_get_location(
     WinTCIShextShellWindow* shwnd,
     WinTCShextPathInfo*     path_info
