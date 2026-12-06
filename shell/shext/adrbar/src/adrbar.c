@@ -12,6 +12,9 @@
 static void wintc_toolbar_address_constructed(
     GObject* object
 );
+static void wintc_toolbar_address_finalize(
+    GObject* object
+);
 
 static void cb_weak_ref_widget(
     gpointer user_data,
@@ -47,6 +50,11 @@ struct _WinTCToolbarAddress
     GtkWidget* button_nav_go;
     GtkWidget* combo_address;
     GtkWidget* img_go;
+
+    // State
+    //
+    gchar* display_text;
+    gchar* display_target;
 };
 
 //
@@ -65,6 +73,7 @@ static void wintc_toolbar_address_class_init(
     GObjectClass* object_class = G_OBJECT_CLASS(klass);
 
     object_class->constructed = wintc_toolbar_address_constructed;
+    object_class->finalize    = wintc_toolbar_address_finalize;
 
     // Add default styles
     //
@@ -85,6 +94,19 @@ static void wintc_toolbar_address_class_init(
 static void wintc_toolbar_address_init(
     WINTC_UNUSED(WinTCToolbarAddress* self)
 ) {}
+
+static void wintc_toolbar_address_finalize(
+    GObject* object
+)
+{
+    WinTCToolbarAddress* ctl_adr = WINTC_TOOLBAR_ADDRESS(object);
+
+    g_free(ctl_adr->display_text);
+    g_free(ctl_adr->display_target);
+
+    (G_OBJECT_CLASS(wintc_toolbar_address_parent_class))
+        ->finalize(object);
+}
 
 //
 // CLASS VIRTUAL METHODS
@@ -203,11 +225,23 @@ static void on_button_nav_go_clicked(
 {
     WinTCToolbarAddress* ctl_adr = WINTC_TOOLBAR_ADDRESS(user_data);
 
-    GtkWidget* entry = gtk_bin_get_child(GTK_BIN(ctl_adr->combo_address));
+    GtkWidget*   entry  = gtk_bin_get_child(GTK_BIN(ctl_adr->combo_address));
+    const gchar* target = gtk_entry_get_text(GTK_ENTRY(entry));
+
+    // If the entry still shows the display name of a special folder (eg.
+    // 'My Computer'), go to its real path
+    //
+    if (
+        ctl_adr->display_target &&
+        g_strcmp0(target, ctl_adr->display_text) == 0
+    )
+    {
+        target = ctl_adr->display_target;
+    }
 
     wintc_ishext_shell_window_navigate_simple(
         ctl_adr->shwnd,
-        gtk_entry_get_text(GTK_ENTRY(entry)),
+        target,
         NULL // FIXME: Error handling
     );
 }
@@ -241,6 +275,24 @@ static void on_explorer_wnd_location_changed(
         &path_info
     );
 
+    // XP shows the folder's icon in front of the address, and special
+    // folders (anything that isn't a plain path) by their display name
+    //
+    WinTCIShextView* view =
+        wintc_ishext_shell_window_get_current_view(shwnd);
+
+    const gchar* icon_name = view ? wintc_ishext_view_get_icon_name(view) :
+                                    "text-html";
+
+    gtk_entry_set_icon_from_icon_name(
+        GTK_ENTRY(entry),
+        GTK_ENTRY_ICON_PRIMARY,
+        icon_name
+    );
+
+    g_clear_pointer(&(ctl_adr->display_text),   g_free);
+    g_clear_pointer(&(ctl_adr->display_target), g_free);
+
     if (
         path_info.extended_path &&
         strlen(path_info.extended_path) > 0
@@ -249,6 +301,23 @@ static void on_explorer_wnd_location_changed(
         gtk_entry_set_text(
             GTK_ENTRY(entry),
             path_info.extended_path
+        );
+    }
+    else if (
+        view &&
+        path_info.base_path &&
+        g_str_has_prefix(path_info.base_path, "::")
+    )
+    {
+        ctl_adr->display_text   =
+            g_strdup(wintc_ishext_view_get_display_name(view));
+        ctl_adr->display_target =
+            g_strdup(path_info.base_path);
+
+        gtk_entry_set_text(
+            GTK_ENTRY(entry),
+            ctl_adr->display_text ? ctl_adr->display_text :
+                                    path_info.base_path
         );
     }
     else

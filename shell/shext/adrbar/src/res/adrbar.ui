@@ -25,6 +25,10 @@
             <property name="has-entry">True</property>
             <property name="valign">GTK_ALIGN_CENTER</property>
 
+            <style>
+              <class name="wintc-address-bar" />
+            </style>
+
             <child internal-child="entry">
               <object class="GtkEntry">
                 <property name="visible">True</property>
