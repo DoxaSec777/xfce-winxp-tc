@@ -62,10 +62,6 @@ static void wintc_sh_fs_operation_set_property(
     GParamSpec*   pspec
 );
 
-static void wintc_sh_fs_operation_recurse_collect_entries(
-    WinTCShFSOperation* fs_operation,
-    GList*              iter_cur
-);
 static void wintc_sh_fs_operation_begin(
     WinTCShFSOperation* fs_operation
 );
@@ -131,6 +127,14 @@ static void copy_plan_collect_entries(
 static void copy_plan_free(
     WinTCShFSOperationCopyPlan* plan
 );
+static void delete_list_collect(
+    GQueue*       queue,
+    const gchar*  path,
+    GCancellable* cancellable
+);
+static void delete_list_free(
+    GList* list_paths
+);
 static void copy_plan_insert(
     WinTCShFSOperationCopyPlan* plan,
     GQueue*                     queue,
@@ -143,6 +147,17 @@ static void cb_async_file_op(
     GObject*      source_object,
     GAsyncResult* res,
     gpointer      data
+);
+static void cb_build_delete_list(
+    GObject*      source_object,
+    GAsyncResult* res,
+    gpointer      user_data
+);
+static void thread_build_delete_list(
+    GTask*        task,
+    gpointer      source_object,
+    gpointer      task_data,
+    GCancellable* cancellable
 );
 static void cb_build_copy_plan(
     GObject*      source_object,
@@ -377,20 +392,8 @@ static void wintc_sh_fs_operation_constructed(
             g_strdup((gchar*) fs_operation->list_files->data);
     }
 
-    // If the operation is a permanent delete, any dirs must be expanded
-    //
-    if (fs_operation->operation_kind == WINTC_SH_FS_OPERATION_DELETE)
-    {
-        for (GList* iter = fs_operation->list_files; iter; iter = iter->next)
-        {
-            wintc_sh_fs_operation_recurse_collect_entries(
-                fs_operation,
-                iter
-            );
-        }
-    }
-
-    // Expanding dirs may have changed the number of items
+    // NOTE: Dirs for copies and permanent deletes are expanded once the
+    //       operation starts, see wintc_sh_fs_operation_do()
     //
     fs_operation->num_files = g_list_length(fs_operation->list_files);
 
@@ -614,6 +617,42 @@ void wintc_sh_fs_operation_do(
         return;
     }
 
+    // Same for permanent deletes, GIO can only delete empty dirs - so their
+    // contents have to go first
+    //
+    if (fs_operation->operation_kind == WINTC_SH_FS_OPERATION_DELETE)
+    {
+        GList* list_targets = NULL;
+        GTask* task         =
+            g_task_new(
+                fs_operation,
+                fs_operation->cancellable,
+                cb_build_delete_list,
+                NULL
+            );
+
+        // The worker gets its own copy of the paths
+        //
+        for (GList* iter = fs_operation->list_files; iter; iter = iter->next)
+        {
+            list_targets =
+                g_list_prepend(list_targets, g_strdup(iter->data));
+        }
+
+        g_task_set_task_data(
+            task,
+            g_list_reverse(list_targets),
+            (GDestroyNotify) delete_list_free
+        );
+
+        fs_operation->preparing = TRUE;
+
+        g_task_run_in_thread(task, thread_build_delete_list);
+        g_object_unref(task);
+
+        return;
+    }
+
     wintc_sh_fs_operation_begin(fs_operation);
 }
 
@@ -631,79 +670,6 @@ void wintc_sh_fs_operation_set_confirm(
 //
 // PRIVATE FUNCTIONS
 //
-static void wintc_sh_fs_operation_recurse_collect_entries(
-    WinTCShFSOperation* fs_operation,
-    GList*              iter_cur
-)
-{
-    const gchar* path = (gchar*) iter_cur->data;
-
-    // No need to expand if it's not a dir
-    //
-    if (!g_file_test(path, G_FILE_TEST_IS_DIR))
-    {
-        return;
-    }
-
-    // Enum over the directory, and then recursively operate on its entries
-    //
-    GError*          error = NULL;
-    GFile*           file;
-    GFileEnumerator* fs_enum;
-    GFileInfo*       info;
-
-    file = get_g_file_for_target(path);
-
-    fs_enum =
-        g_file_enumerate_children(
-            file,
-            G_FILE_ATTRIBUTE_STANDARD_NAME "," G_FILE_ATTRIBUTE_STANDARD_TYPE,
-            G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS,
-            NULL,
-            &error
-        );
-
-    if (!fs_enum)
-    {
-        wintc_log_error_and_clear(&error);
-
-        fs_operation->operation_kind = WINTC_SH_FS_OPERATION_INVALID;
-
-        return;
-    }
-
-    for (
-        info = g_file_enumerator_next_file(fs_enum, NULL, NULL);
-        info;
-        info = g_file_enumerator_next_file(fs_enum, NULL, NULL)
-    )
-    {
-        fs_operation->list_files =
-            g_list_insert_before(
-                fs_operation->list_files,
-                iter_cur,
-                g_strdup_printf(
-                    "%s/%s",
-                    path,
-                    g_file_info_get_name(info)
-                )
-            );
-
-        // Recurse
-        //
-        wintc_sh_fs_operation_recurse_collect_entries(
-            fs_operation,
-            iter_cur->prev // The item we just added
-        );
-
-        g_object_unref(info);
-    }
-
-    g_file_enumerator_close(fs_enum, NULL, NULL);
-    g_object_unref(fs_enum);
-    g_object_unref(file);
-}
-
 static void wintc_sh_fs_operation_begin(
     WinTCShFSOperation* fs_operation
 )
@@ -879,9 +845,14 @@ static void wintc_sh_fs_operation_update_progress_text(
     //
     if (fs_operation->preparing)
     {
+        gboolean is_delete =
+            fs_operation->operation_kind == WINTC_SH_FS_OPERATION_DELETE;
+
         gtk_label_set_text(
             GTK_LABEL(fs_operation->label_filename),
-            "Preparing To Copy"
+            is_delete ?
+                "Preparing To Delete" :
+                "Preparing To Copy"
         );
         gtk_label_set_text(
             GTK_LABEL(fs_operation->label_locations),
@@ -889,7 +860,9 @@ static void wintc_sh_fs_operation_update_progress_text(
         );
         gtk_label_set_text(
             GTK_LABEL(fs_operation->label_eta),
-            "Calculating the time required to copy the files."
+            is_delete ?
+                "" :
+                "Calculating the time required to copy the files."
         );
 
         return;
@@ -900,7 +873,7 @@ static void wintc_sh_fs_operation_update_progress_text(
     //
     const gchar* src_path = fs_operation->iter_op->data;
 
-    gchar* dst_dir;
+    gchar* dst_dir    = NULL;
     gchar* src_parent = g_path_get_dirname(src_path);
     gchar* src_dir    = g_path_get_basename(src_parent);
     gchar* src_file   = g_path_get_basename(src_path);
@@ -918,14 +891,19 @@ static void wintc_sh_fs_operation_update_progress_text(
 
         g_object_unref(target_parent);
     }
-    else
+    else if (fs_operation->dest)
     {
         dst_dir = g_path_get_basename(fs_operation->dest);
     }
 
+    // Deleting has nowhere to go, Windows just says where it's from
+    //
     // FIXME: Localise
+    //
     gchar* fmt_locations =
-        g_strdup_printf("From '%s' to '%s'", src_dir, dst_dir);
+        dst_dir ?
+            g_strdup_printf("From '%s' to '%s'", src_dir, dst_dir) :
+            g_strdup_printf("From '%s'", src_dir);
 
     gtk_label_set_text(
         GTK_LABEL(fs_operation->label_filename),
@@ -1648,6 +1626,56 @@ static void copy_plan_insert(
     plan->bytes_total += size;
 }
 
+static void delete_list_collect(
+    GQueue*       queue,
+    const gchar*  path,
+    GCancellable* cancellable
+)
+{
+    // NOTE: Only local dirs are expanded, things like items in the trash are
+    //       deleted whole by GIO
+    //
+    //       Symlinks are NOT followed - otherwise whatever they point to
+    //       would be emptied as well
+    //
+    if (
+        g_path_is_absolute(path) &&
+        !g_cancellable_is_cancelled(cancellable) &&
+        !g_file_test(path, G_FILE_TEST_IS_SYMLINK) &&
+        g_file_test(path, G_FILE_TEST_IS_DIR)
+    )
+    {
+        GDir* dir = g_dir_open(path, 0, NULL);
+
+        if (dir)
+        {
+            const gchar* name;
+
+            while ((name = g_dir_read_name(dir)))
+            {
+                gchar* child_path = g_build_filename(path, name, NULL);
+
+                delete_list_collect(queue, child_path, cancellable);
+
+                g_free(child_path);
+            }
+
+            g_dir_close(dir);
+        }
+    }
+
+    // The dir itself goes after its contents
+    //
+    g_queue_push_tail(queue, g_strdup(path));
+}
+
+static void delete_list_free(
+    GList* list_paths
+)
+{
+    g_list_free_full(list_paths, (GDestroyNotify) g_free);
+}
+
 static gboolean is_g_file_dir(
     GFile* file
 )
@@ -1946,6 +1974,77 @@ static void cb_file_progress_update_ui(
     gtk_progress_bar_set_fraction(
         GTK_PROGRESS_BAR(fs_operation->prg_copymove),
         CLAMP(pct_total, 0.0, 1.0)
+    );
+}
+
+static void cb_build_delete_list(
+    WINTC_UNUSED(GObject* source_object),
+    GAsyncResult* res,
+    WINTC_UNUSED(gpointer user_data)
+)
+{
+    WinTCShFSOperation* fs_operation;
+    GError*             error = NULL;
+    GList*              list_files;
+
+    fs_operation = WINTC_SH_FS_OPERATION(g_task_get_source_object(G_TASK(res)));
+    list_files   = g_task_propagate_pointer(G_TASK(res), &error);
+
+    fs_operation->preparing = FALSE;
+
+    if (error || !list_files)
+    {
+        if (
+            error &&
+            !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)
+        )
+        {
+            wintc_sh_fs_operation_display_error_and_clear(
+                fs_operation,
+                &error
+            );
+        }
+
+        g_clear_error(&error);
+
+        wintc_sh_fs_operation_finish(fs_operation);
+        return;
+    }
+
+    // Swap in the full list of files
+    //
+    g_list_free_full(fs_operation->list_files, (GDestroyNotify) g_free);
+
+    fs_operation->list_files = list_files;
+    fs_operation->num_files  = g_list_length(list_files);
+
+    wintc_sh_fs_operation_begin(fs_operation);
+}
+
+static void thread_build_delete_list(
+    GTask*        task,
+    WINTC_UNUSED(gpointer source_object),
+    gpointer      task_data,
+    GCancellable* cancellable
+)
+{
+    GQueue queue = G_QUEUE_INIT;
+
+    for (GList* iter = (GList*) task_data; iter; iter = iter->next)
+    {
+        delete_list_collect(&queue, (gchar*) iter->data, cancellable);
+    }
+
+    if (g_task_return_error_if_cancelled(task))
+    {
+        delete_list_free(queue.head);
+        return;
+    }
+
+    g_task_return_pointer(
+        task,
+        queue.head,
+        (GDestroyNotify) delete_list_free
     );
 }
 

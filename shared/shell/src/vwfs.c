@@ -1623,6 +1623,14 @@ static void action_delete(
     GList*              list_targets;
     WinTCShFSOperation* op;
 
+    // Same as Windows, holding Shift deletes straight away instead of going
+    // to the Recycle Bin (Shift+Delete, or Shift whilst picking Delete)
+    //
+    GdkModifierType state     = 0;
+    gboolean        permanent =
+        gtk_get_current_event_state(&state) &&
+        (state & GDK_SHIFT_MASK);
+
     list_targets =
         wintc_sh_view_fs_convert_list_hashes(
             view_fs,
@@ -1633,7 +1641,9 @@ static void action_delete(
         wintc_sh_fs_operation_new(
             list_targets,
             NULL,
-            WINTC_SH_FS_OPERATION_TRASH
+            permanent ?
+                WINTC_SH_FS_OPERATION_DELETE :
+                WINTC_SH_FS_OPERATION_TRASH
         );
 
     g_list_free_full(list_targets, (GDestroyNotify) g_free);
