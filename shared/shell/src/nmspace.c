@@ -17,7 +17,7 @@
 //
 enum
 {
-    TOPLEVEL_CONTROL_PANEL
+    TOPLEVEL_USER_DOCUMENTS
 };
 
 //
@@ -61,8 +61,8 @@ const gchar* WINTC_SH_GUID_CATEGORY_OTHER =
 //
 static WinTCShextViewItem S_TOPLEVEL_ITEMS[] = {
     {
-        "Control Panel", // FIXME: Localise
-        "preferences-other",
+        NULL, // Set up at runtime, '<user>'s Documents'
+        "folder",
         FALSE,
         0,
         WINTC_SHEXT_VIEW_ITEM_DEFAULT,
@@ -112,19 +112,33 @@ gboolean wintc_sh_init_builtin_extensions(
         FALSE
     );
 
-    // Plop Control Panel in the top levels
+    // XP lists '<user>'s Documents' under Files Stored on This Computer, the
+    // equivalent here is the user's home directory
     //
-    S_TOPLEVEL_ITEMS[TOPLEVEL_CONTROL_PANEL].priv =
-        wintc_sh_path_for_guid(WINTC_SH_GUID_CPL);
-    S_TOPLEVEL_ITEMS[TOPLEVEL_CONTROL_PANEL].hash =
-        g_str_hash(S_TOPLEVEL_ITEMS[TOPLEVEL_CONTROL_PANEL].priv);
+    // Control Panel is left out, XP only shows it in My Computer when the
+    // folder option for it is on (off by default)
+    //
+    WinTCShextViewItem* item_docs = &S_TOPLEVEL_ITEMS[TOPLEVEL_USER_DOCUMENTS];
+
+    if (!(item_docs->priv))
+    {
+        item_docs->display_name =
+            g_strdup_printf(
+                "%s's Documents", // FIXME: Localise
+                g_get_user_name()
+            );
+        item_docs->priv =
+            g_filename_to_uri(g_get_home_dir(), NULL, NULL);
+        item_docs->hash =
+            g_str_hash(item_docs->priv);
+    }
 
     WINTC_RETURN_VAL_IF_FAIL(
         wintc_shext_host_add_toplevel_item(
             shext_host,
-            WINTC_SH_GUID_CATEGORY_OTHER,
-            S_TOPLEVEL_ITEMS[TOPLEVEL_CONTROL_PANEL].priv,
-            &S_TOPLEVEL_ITEMS[TOPLEVEL_CONTROL_PANEL],
+            WINTC_SH_GUID_CATEGORY_LOCAL_FILES,
+            item_docs->priv,
+            item_docs,
             (WinTCShextActivateItemFunc) cb_activate_item_default,
             NULL
         ),

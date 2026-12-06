@@ -1,5 +1,7 @@
 #include <gio/gunixmounts.h>
 #include <glib.h>
+#include <stdlib.h>
+#include <string.h>
 #include <wintc/comgtk.h>
 #include <wintc/shellext.h>
 
@@ -106,6 +108,25 @@ static void wintc_sh_drive_monitor_register_drive_icon(
     WinTCShellDrive*     sh_drive
 );
 
+static gchar* wintc_sh_drive_monitor_format_name(
+    const gchar* label,
+    const gchar* type_name,
+    const gchar* dev_path
+);
+static GIcon* wintc_sh_drive_monitor_get_type_icon(
+    GDrive* drive
+);
+static const gchar* wintc_sh_drive_monitor_get_type_name(
+    GDrive* drive
+);
+static gchar* wintc_sh_drive_monitor_get_volume_name(
+    GVolume*         volume,
+    WinTCShellDrive* sh_drive
+);
+static gchar* wintc_sh_drive_monitor_lookup_label(
+    const gchar* dev_path
+);
+
 static void wintc_sh_drive_monitor_remove_drive(
     WinTCShDriveMonitor* drvmon,
     GDrive*              drive
@@ -168,6 +189,11 @@ static void cb_shext_activate_item_volume(
     gpointer              user_data
 );
 
+static void on_volume_monitor_drive_changed(
+    GVolumeMonitor* self,
+    GDrive*         drive,
+    gpointer        user_data
+);
 static void on_volume_monitor_drive_connected(
     GVolumeMonitor* self,
     GDrive*         drive,
@@ -202,6 +228,13 @@ static void on_volume_monitor_volume_removed(
 //
 // STATIC DATA
 //
+static const gchar* S_TYPE_CD        = "CD Drive";
+static const gchar* S_TYPE_CD_RW     = "CD-RW Drive";
+static const gchar* S_TYPE_DVD       = "DVD Drive";
+static const gchar* S_TYPE_DVD_RW    = "DVD-RW Drive";
+static const gchar* S_TYPE_LOCAL     = "Local Disk";
+static const gchar* S_TYPE_REMOVABLE = "Removable Disk";
+
 static GHashTable* S_MAP_SHEXT_HOST_TO_DRVMON   = NULL;
 static GQuark      S_QUARK_DRVMON_SH_DRIVE = 0;
 static GQuark      S_QUARK_DRVMON_VOLUME_UUID   = 0;
@@ -498,6 +531,13 @@ static void wintc_sh_drive_monitor_constructed(
 
     // Connect monitor signals
     //
+    g_signal_connect_object(
+        s_monitor,
+        "drive-changed",
+        G_CALLBACK(on_volume_monitor_drive_changed),
+        drvmon,
+        G_CONNECT_DEFAULT
+    );
     g_signal_connect(
         s_monitor,
         "drive-connected",
@@ -617,6 +657,155 @@ WinTCShDriveMonitor* wintc_sh_drive_monitor_get(
     );
 
     return drvmon;
+}
+
+gchar* wintc_sh_drive_monitor_get_fs_name(
+    const gchar* uri
+)
+{
+    // Map the kernel's file system names onto what XP would call them
+    //
+    static const gchar* s_fs_names[] = {
+        "vfat",    "FAT32",
+        "msdos",   "FAT",
+        "exfat",   "exFAT",
+        "ntfs",    "NTFS",
+        "ntfs3",   "NTFS",
+        "iso9660", "CDFS",
+        "udf",     "UDF"
+    };
+
+    gchar* path = g_filename_from_uri(uri, NULL, NULL);
+
+    if (!path)
+    {
+        return NULL;
+    }
+
+    GUnixMountEntry* mount_entry = g_unix_mount_entry_at(path, NULL);
+    gchar*           fs_name     = NULL;
+
+    g_free(path);
+
+    if (!mount_entry)
+    {
+        return NULL;
+    }
+
+    const gchar* fs_type = g_unix_mount_entry_get_fs_type(mount_entry);
+
+    for (guint i = 0; i < G_N_ELEMENTS(s_fs_names); i += 2)
+    {
+        if (g_strcmp0(fs_type, s_fs_names[i]) == 0)
+        {
+            fs_name = g_strdup(s_fs_names[i + 1]);
+            break;
+        }
+    }
+
+    if (!fs_name)
+    {
+        fs_name = g_strdup(fs_type);
+    }
+
+    g_unix_mount_entry_free(mount_entry);
+
+    return fs_name;
+}
+
+gboolean wintc_sh_drive_monitor_get_item_details(
+    WinTCShDriveMonitor* drvmon,
+    guint                item_hash,
+    gchar**              uri,
+    const gchar**        type_name
+)
+{
+    static const gchar* s_type_network = "Network Drive";
+
+    GHashTableIter      iter;
+    const gchar*        obj_path = NULL;
+    WinTCShextViewItem* item     = NULL;
+
+    g_hash_table_iter_init(&iter, drvmon->map_id_to_icon);
+
+    while (
+        g_hash_table_iter_next(
+            &iter,
+            (gpointer*) &obj_path,
+            (gpointer*) &item
+        )
+    )
+    {
+        if (item->hash == item_hash)
+        {
+            break;
+        }
+
+        item = NULL;
+    }
+
+    if (!item)
+    {
+        return FALSE;
+    }
+
+    // Work out what the item is - the system root is the only icon whose
+    // private data isn't a GIO object (it's the URI)
+    //
+    GDrive*      drive    = NULL;
+    const gchar* type_tmp = NULL;
+    gchar*       uri_tmp  = NULL;
+
+    if (g_strcmp0(obj_path, "/") == 0)
+    {
+        type_tmp = S_TYPE_LOCAL;
+        uri_tmp  = g_strdup("file:///");
+    }
+    else if (G_IS_MOUNT(item->priv))
+    {
+        GFile* root = g_mount_get_root(G_MOUNT(item->priv));
+
+        drive    = g_mount_get_drive(G_MOUNT(item->priv));
+        type_tmp = g_file_is_native(root) ? S_TYPE_LOCAL : s_type_network;
+        uri_tmp  = g_file_get_uri(root);
+
+        g_object_unref(root);
+    }
+    else if (G_IS_VOLUME(item->priv))
+    {
+        drive = g_volume_get_drive(G_VOLUME(item->priv));
+    }
+    else if (G_IS_DRIVE(item->priv))
+    {
+        drive = G_DRIVE(g_object_ref(item->priv));
+    }
+
+    if (drive)
+    {
+        WinTCShellDrive* sh_drive =
+            g_hash_table_lookup(
+                drvmon->map_drive_to_sh_drive,
+                drive
+            );
+
+        if (sh_drive)
+        {
+            type_tmp = wintc_sh_drive_monitor_get_type_name(sh_drive->drive);
+        }
+
+        g_object_unref(drive);
+    }
+
+    WINTC_SAFE_REF_SET(type_name, type_tmp);
+
+    if (uri)
+    {
+        *uri = g_steal_pointer(&uri_tmp);
+    }
+
+    g_free(uri_tmp);
+
+    return TRUE;
 }
 
 gboolean wintc_sh_drive_monitor_get_path_mount_info(
@@ -805,8 +994,9 @@ static void wintc_sh_drive_monitor_add_mount(
 {
     const gchar* guid_category = WINTC_SH_GUID_CATEGORY_OTHER;
 
+    gchar*   mount_name = NULL;
     gchar*   obj_path;
-    GVolume* volume = g_mount_get_volume(mount);
+    GVolume* volume     = g_mount_get_volume(mount);
 
     // Look up owner shell drive
     //
@@ -845,14 +1035,31 @@ static void wintc_sh_drive_monitor_add_mount(
             guid_category
         );
 
+        // Mounted volumes on a known drive are named like the volume itself,
+        // rather than after the mount point
+        //
+        if (sh_drive)
+        {
+            mount_name =
+                wintc_sh_drive_monitor_get_volume_name(volume, sh_drive);
+        }
+
         g_free(obj_path);
         g_object_unref(volume);
+    }
+
+    if (!mount_name)
+    {
+        mount_name = g_mount_get_name(mount);
     }
 
     // Install mount icon
     //
     GFile* file = g_mount_get_default_location(mount);
-    GIcon* icon = g_mount_get_icon(mount);
+    GIcon* icon =
+        sh_drive ?
+            wintc_sh_drive_monitor_get_type_icon(sh_drive->drive) :
+            g_mount_get_icon(mount);
 
     obj_path =
         g_file_peek_path(file) ?
@@ -861,8 +1068,8 @@ static void wintc_sh_drive_monitor_add_mount(
     wintc_sh_drive_monitor_add_icon(
         drvmon,
         obj_path,
-        WINTC_SH_GUID_CATEGORY_OTHER,
-        g_mount_get_name(mount),
+        guid_category,
+        g_steal_pointer(&mount_name),
         wintc_icon_get_available_name(icon),
         mount,
         (WinTCShextActivateItemFunc) cb_shext_activate_item_mount
@@ -909,7 +1116,10 @@ static void wintc_sh_drive_monitor_add_volume(
 
     // Install placeholder volume icon
     //
-    GIcon* icon = g_volume_get_icon(volume);
+    GIcon* icon =
+        sh_drive ?
+            wintc_sh_drive_monitor_get_type_icon(sh_drive->drive) :
+            g_volume_get_icon(volume);
 
     obj_path =
         g_volume_get_identifier(
@@ -921,7 +1131,7 @@ static void wintc_sh_drive_monitor_add_volume(
         drvmon,
         obj_path,
         guid_category,
-        g_volume_get_name(volume),
+        wintc_sh_drive_monitor_get_volume_name(volume, sh_drive),
         wintc_icon_get_available_name(icon),
         volume,
         (WinTCShextActivateItemFunc) cb_shext_activate_item_volume
@@ -931,6 +1141,25 @@ static void wintc_sh_drive_monitor_add_volume(
     g_object_unref(icon);
 }
 
+static gchar* wintc_sh_drive_monitor_format_name(
+    const gchar* label,
+    const gchar* type_name,
+    const gchar* dev_path
+)
+{
+    // XP shows '<label or type> (<drive letter>)', the device node stands in
+    // for the drive letter here
+    //
+    const gchar* name = label && *label ? label : type_name;
+
+    if (!dev_path || !*dev_path)
+    {
+        return g_strdup(name);
+    }
+
+    return g_strdup_printf("%s (%s)", name, dev_path);
+}
+
 static void wintc_sh_drive_monitor_get_drive_info(
     WINTC_UNUSED(WinTCShDriveMonitor* drvmon),
     GDrive* drive,
@@ -938,8 +1167,6 @@ static void wintc_sh_drive_monitor_get_drive_info(
     gchar** display_name
 )
 {
-    static const gchar* s_format_fixed = "Local Disk (%s)";
-
     GIcon* icon_tmp;
     gchar* name_tmp;
 
@@ -951,27 +1178,52 @@ static void wintc_sh_drive_monitor_get_drive_info(
                 G_DRIVE_IDENTIFIER_KIND_UNIX_DEVICE
             );
 
-        icon_tmp = g_drive_get_icon(drive);
-
-        if (drive && g_drive_is_media_removable(drive))
-        {
-            name_tmp = g_strdup_printf("Media Drive (%s)", ident);
-        }
-        else if (drive && g_drive_is_removable(drive))
-        {
-            name_tmp = g_strdup_printf("Removable Disk (%s)", ident);
-        }
-        else
-        {
-            name_tmp = g_strdup_printf(s_format_fixed, ident);
-        }
+        icon_tmp = wintc_sh_drive_monitor_get_type_icon(drive);
+        name_tmp =
+            wintc_sh_drive_monitor_format_name(
+                NULL,
+                wintc_sh_drive_monitor_get_type_name(drive),
+                ident
+            );
 
         g_free(ident);
     }
     else // For /
     {
+        // Name / after the device it lives on, like the other disks
+        //
+        GUnixMountEntry* mount_root = g_unix_mount_entry_at("/", NULL);
+        const gchar*     dev_path   = NULL;
+        gchar*           label      = NULL;
+
+        if (mount_root)
+        {
+            dev_path = g_unix_mount_entry_get_device_path(mount_root);
+        }
+
+        if (dev_path && g_str_has_prefix(dev_path, "/dev/"))
+        {
+            label = wintc_sh_drive_monitor_lookup_label(dev_path);
+        }
+        else
+        {
+            dev_path = "/"; // eg. ZFS, where the device is a dataset
+        }
+
         icon_tmp = g_themed_icon_new("drive-harddisk");
-        name_tmp = g_strdup_printf(s_format_fixed, "/");
+        name_tmp =
+            wintc_sh_drive_monitor_format_name(
+                label,
+                S_TYPE_LOCAL,
+                dev_path
+            );
+
+        g_free(label);
+
+        if (mount_root)
+        {
+            g_unix_mount_entry_free(mount_root);
+        }
     }
 
     WINTC_SAFE_REF_SET(icon,         g_steal_pointer(&icon_tmp));
@@ -979,6 +1231,192 @@ static void wintc_sh_drive_monitor_get_drive_info(
 
     g_clear_object(&icon_tmp);
     g_free(name_tmp);
+}
+
+static GIcon* wintc_sh_drive_monitor_get_type_icon(
+    GDrive* drive
+)
+{
+    // XP uses one icon per drive type, whatever bus the disk hangs off and
+    // whether it is mounted or not - GIO's icons vary on both
+    //
+    const gchar* type_name = wintc_sh_drive_monitor_get_type_name(drive);
+
+    if (type_name == S_TYPE_LOCAL)
+    {
+        return g_themed_icon_new("drive-harddisk");
+    }
+
+    if (type_name == S_TYPE_REMOVABLE)
+    {
+        return g_themed_icon_new("drive-removable-media");
+    }
+
+    return g_themed_icon_new("drive-optical");
+}
+
+static const gchar* wintc_sh_drive_monitor_get_type_name(
+    GDrive* drive
+)
+{
+    if (!drive)
+    {
+        return S_TYPE_LOCAL;
+    }
+
+    if (g_drive_is_media_removable(drive))
+    {
+        // Optical drives get XP's names, worked out from the model name
+        //
+        gchar*   ident   = g_drive_get_identifier(
+                               drive,
+                               G_DRIVE_IDENTIFIER_KIND_UNIX_DEVICE
+                           );
+        gboolean optical =
+            ident &&
+            (
+                g_str_has_prefix(ident, "/dev/sr")  ||
+                g_str_has_prefix(ident, "/dev/scd") ||
+                g_str_has_prefix(ident, "/dev/cd")
+            );
+
+        g_free(ident);
+
+        if (optical)
+        {
+            gchar* name   = g_drive_get_name(drive);
+            gchar* name_u = g_ascii_strup(name ? name : "", -1);
+
+            gboolean is_dvd = strstr(name_u, "DVD") != NULL;
+            gboolean is_rw  = strstr(name_u, "RW")  != NULL;
+
+            g_free(name);
+            g_free(name_u);
+
+            if (is_dvd)
+            {
+                return is_rw ? S_TYPE_DVD_RW : S_TYPE_DVD;
+            }
+
+            return is_rw ? S_TYPE_CD_RW : S_TYPE_CD;
+        }
+
+        return S_TYPE_REMOVABLE;
+    }
+
+    if (g_drive_is_removable(drive))
+    {
+        return S_TYPE_REMOVABLE;
+    }
+
+    return S_TYPE_LOCAL;
+}
+
+static gchar* wintc_sh_drive_monitor_get_volume_name(
+    GVolume*         volume,
+    WinTCShellDrive* sh_drive
+)
+{
+    gchar* dev_path =
+        g_volume_get_identifier(
+            volume,
+            G_VOLUME_IDENTIFIER_KIND_UNIX_DEVICE
+        );
+
+    // Without a physical device there's nothing XP-like to show, so stick with
+    // whatever GIO calls it
+    //
+    if (!dev_path || !sh_drive)
+    {
+        g_free(dev_path);
+        return g_volume_get_name(volume);
+    }
+
+    gchar* label =
+        g_volume_get_identifier(
+            volume,
+            G_VOLUME_IDENTIFIER_KIND_LABEL
+        );
+    gchar* name  =
+        wintc_sh_drive_monitor_format_name(
+            label,
+            wintc_sh_drive_monitor_get_type_name(sh_drive->drive),
+            dev_path
+        );
+
+    g_free(dev_path);
+    g_free(label);
+
+    return name;
+}
+
+static gchar* wintc_sh_drive_monitor_lookup_label(
+    const gchar* dev_path
+)
+{
+    static const gchar* s_dir_by_label = "/dev/disk/by-label";
+
+    GDir*  dir      = g_dir_open(s_dir_by_label, 0, NULL);
+    gchar* dev_real = realpath(dev_path, NULL);
+    gchar* label    = NULL;
+
+    if (!dir || !dev_real)
+    {
+        goto cleanup;
+    }
+
+    const gchar* entry;
+
+    while (!label && (entry = g_dir_read_name(dir)))
+    {
+        gchar* link_path = g_build_filename(s_dir_by_label, entry, NULL);
+        gchar* link_real = realpath(link_path, NULL);
+
+        if (g_strcmp0(link_real, dev_real) == 0)
+        {
+            // udev escapes spaces and such as \xNN
+            //
+            GString* unescaped = g_string_new(NULL);
+
+            for (const gchar* p = entry; *p; p++)
+            {
+                if (
+                    p[0] == '\\' && p[1] == 'x' &&
+                    g_ascii_isxdigit(p[2]) && g_ascii_isxdigit(p[3])
+                )
+                {
+                    g_string_append_c(
+                        unescaped,
+                        (gchar) (
+                            (g_ascii_xdigit_value(p[2]) << 4) |
+                            g_ascii_xdigit_value(p[3])
+                        )
+                    );
+
+                    p += 3;
+                }
+                else
+                {
+                    g_string_append_c(unescaped, *p);
+                }
+            }
+
+            label = g_string_free(unescaped, FALSE);
+        }
+
+        free(link_real);
+        g_free(link_path);
+    }
+
+cleanup:
+    if (dir)
+    {
+        g_dir_close(dir);
+    }
+
+    free(dev_real);
+
+    return label;
 }
 
 static WinTCShellDrive* wintc_sh_drive_monitor_get_shell_drive(
@@ -1059,36 +1497,6 @@ static void wintc_sh_drive_monitor_register_drive_icon(
     WinTCShellDrive*     sh_drive
 )
 {
-    if (sh_drive->suppress)
-    {
-        return;
-    }
-
-    // Determine drive type and category, insert default icon
-    //
-    GIcon* icon     = NULL;
-    gchar* obj_path = g_drive_get_identifier(
-                          sh_drive->drive,
-                          G_DRIVE_IDENTIFIER_KIND_UNIX_DEVICE
-                      );
-    gchar* text     = NULL;
-
-    if (!obj_path)
-    {
-        gchar* drive_name = g_drive_get_name(sh_drive->drive);
-
-        WINTC_LOG_DEBUG("shell: drvmon: drive with no ident: %s", drive_name);
-
-        g_free(drive_name);
-    }
-
-    wintc_sh_drive_monitor_get_drive_info(
-        drvmon,
-        sh_drive->drive,
-        &icon,
-        &text
-    );
-
     if (g_drive_is_media_removable(sh_drive->drive))
     {
         sh_drive->drive_type    = WINTC_SH_DRIVE_TYPE_MEDIA_CONTAINER;
@@ -1104,6 +1512,42 @@ static void wintc_sh_drive_monitor_register_drive_icon(
         sh_drive->drive_type    = WINTC_SH_DRIVE_TYPE_FIXED;
         sh_drive->guid_category = WINTC_SH_GUID_CATEGORY_DRIVES;
     }
+
+    // Keep the drive tracked even when its slot is empty. Volumes inserted
+    // later still need this drive's category and icon type.
+    if (
+        sh_drive->suppress ||
+        (
+            wintc_sh_drive_monitor_get_type_name(sh_drive->drive) ==
+                S_TYPE_REMOVABLE &&
+            !g_drive_has_media(sh_drive->drive)
+        )
+    )
+    {
+        return;
+    }
+
+    gchar* obj_path = g_drive_get_identifier(
+                          sh_drive->drive,
+                          G_DRIVE_IDENTIFIER_KIND_UNIX_DEVICE
+                      );
+
+    // A volume (or a previous drive notification) may already own this ID.
+    if (!obj_path || g_hash_table_contains(drvmon->map_id_to_icon, obj_path))
+    {
+        g_free(obj_path);
+        return;
+    }
+
+    GIcon* icon = NULL;
+    gchar* text = NULL;
+
+    wintc_sh_drive_monitor_get_drive_info(
+        drvmon,
+        sh_drive->drive,
+        &icon,
+        &text
+    );
 
     wintc_sh_drive_monitor_add_icon(
         drvmon,
@@ -1141,11 +1585,17 @@ static void wintc_sh_drive_monitor_remove_drive(
             G_DRIVE_IDENTIFIER_KIND_UNIX_DEVICE
         );
 
-    wintc_sh_drive_monitor_remove_icon(
-        drvmon,
-        obj_path,
-        sh_drive->guid_category
-    );
+    WinTCShextViewItem* item = obj_path ?
+        g_hash_table_lookup(drvmon->map_id_to_icon, obj_path) : NULL;
+
+    if (item && item->priv == drive)
+    {
+        wintc_sh_drive_monitor_remove_icon(
+            drvmon,
+            obj_path,
+            sh_drive->guid_category
+        );
+    }
 
     g_free(obj_path);
 }
@@ -1558,6 +2008,32 @@ static void cb_shext_activate_item_volume(
     }
 
     wintc_shext_act_result_free(result);
+}
+
+static void on_volume_monitor_drive_changed(
+    WINTC_UNUSED(GVolumeMonitor* self),
+    GDrive* drive,
+    gpointer user_data
+)
+{
+    WinTCShDriveMonitor* drvmon = WINTC_SH_DRIVE_MONITOR(user_data);
+    WinTCShellDrive*      sh_drive =
+        g_hash_table_lookup(drvmon->map_drive_to_sh_drive, drive);
+
+    if (!sh_drive || wintc_sh_drive_monitor_get_type_name(drive) !=
+        S_TYPE_REMOVABLE)
+    {
+        return;
+    }
+
+    if (!g_drive_has_media(drive))
+    {
+        wintc_sh_drive_monitor_remove_drive(drvmon, drive);
+    }
+    else if (!g_drive_has_volumes(drive))
+    {
+        wintc_sh_drive_monitor_register_drive_icon(drvmon, sh_drive);
+    }
 }
 
 static void on_volume_monitor_drive_connected(

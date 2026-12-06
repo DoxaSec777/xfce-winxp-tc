@@ -1,4 +1,5 @@
 #include <glib.h>
+#include <string.h>
 #include <wintc/comgtk.h>
 #include <wintc/exec.h>
 #include <wintc/shcommon.h>
@@ -87,6 +88,10 @@ static const gchar* wintc_sh_view_drives_get_display_name(
 );
 static const gchar* wintc_sh_view_drives_get_icon_name(
     WinTCIShextView* view
+);
+static const gchar* wintc_sh_view_drives_get_item_group(
+    WinTCIShextView* view,
+    guint            item_hash
 );
 static GList* wintc_sh_view_drives_get_items(
     WinTCIShextView* view
@@ -264,6 +269,7 @@ static void wintc_sh_view_drives_ishext_view_interface_init(
     iface->get_actions             = wintc_sh_view_drives_get_actions;
     iface->get_display_name        = wintc_sh_view_drives_get_display_name;
     iface->get_icon_name           = wintc_sh_view_drives_get_icon_name;
+    iface->get_item_group          = wintc_sh_view_drives_get_item_group;
     iface->get_items               = wintc_sh_view_drives_get_items;
     iface->get_operations_for_item =
         wintc_sh_view_drives_get_operations_for_item;
@@ -427,6 +433,22 @@ static gint wintc_sh_view_drives_compare_items(
 
     if (pos1 == pos2)
     {
+        // Drives are named '<name> (<device>)', XP sorts them by drive
+        // letter so sort by the device here
+        //
+        const gchar* dev1 = strrchr(tl_item1->item->display_name, '(');
+        const gchar* dev2 = strrchr(tl_item2->item->display_name, '(');
+
+        if (dev1 && dev2)
+        {
+            gint result = g_strcmp0(dev1, dev2);
+
+            if (result)
+            {
+                return result;
+            }
+        }
+
         return wintc_shext_view_item_compare_by_name(
             tl_item1->item,
             tl_item2->item
@@ -517,6 +539,25 @@ static const gchar* wintc_sh_view_drives_get_icon_name(
 )
 {
     return "computer";
+}
+
+static const gchar* wintc_sh_view_drives_get_item_group(
+    WinTCIShextView* view,
+    guint            item_hash
+)
+{
+    WinTCShextTopLevelItem* tl_item =
+        wintc_sh_view_drives_get_toplevel_item(
+            WINTC_SH_VIEW_DRIVES(view),
+            item_hash
+        );
+
+    if (!tl_item || !(tl_item->category))
+    {
+        return NULL;
+    }
+
+    return tl_item->category->display_name;
 }
 
 static GList* wintc_sh_view_drives_get_items(

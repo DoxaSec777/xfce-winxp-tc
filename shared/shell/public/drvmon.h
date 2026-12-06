@@ -24,6 +24,15 @@ WinTCShDriveMonitor* wintc_sh_drive_monitor_get(
     WinTCShextHost* shext_host
 );
 
+gboolean wintc_sh_drive_monitor_get_item_details(
+    WinTCShDriveMonitor* drvmon,
+    guint                item_hash,
+    gchar**              uri,
+    const gchar**        type_name
+);
+gchar* wintc_sh_drive_monitor_get_fs_name(
+    const gchar* uri
+);
 gboolean wintc_sh_drive_monitor_get_path_mount_info(
     WinTCShDriveMonitor* drvmon,
     const gchar*         path,
