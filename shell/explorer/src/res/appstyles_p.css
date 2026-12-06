@@ -8,3 +8,36 @@ paned.nosplit separator
 {
     background: @content_view_bg;
 }
+
+/*
+ * XP's task pane butts right up against the view - no splitter at all
+ *
+ * NOTE: GtkPaned falls back to the 'handle-size' style property when
+ *       min-width is 0, so the 1px minimum is cancelled out by the margin
+ */
+paned.nosplit.horizontal > separator
+{
+    min-width: 1px;
+    margin:    0px -1px 0px 0px;
+    padding:   0px;
+}
+
+paned.nosplit.horizontal > separator:dir(rtl)
+{
+    margin: 0px 0px 0px -1px;
+}
+
+.wintc-explorer-status
+{
+    background: @theme_bg_color;
+    border-top: 1px solid shade(@theme_bg_color, 0.75);
+    min-height: 21px;
+    padding: 0 3px;
+}
+
+.wintc-explorer-status .place
+{
+    min-width: 146px;
+    padding-left: 7px;
+    border-left: 1px solid shade(@theme_bg_color, 0.85);
+}

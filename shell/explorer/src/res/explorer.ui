@@ -49,25 +49,30 @@
                       </object>
                     </child>
                     <child>
-                      <object class="GtkMenuItem">
+                      <object class="GtkMenuItem" id="menuitem-cut">
                         <property name="visible">True</property>
                         <property name="can-focus">False</property>
+                        <property name="action-name">control.copymove</property>
+                        <property name="action-target">true</property>
                         <property name="label" translatable="no">%CTL_CUT%</property>
                         <property name="use-underline">True</property>
                       </object>
                     </child>
                     <child>
-                      <object class="GtkMenuItem">
+                      <object class="GtkMenuItem" id="menuitem-copy">
                         <property name="visible">True</property>
                         <property name="can-focus">False</property>
+                        <property name="action-name">control.copymove</property>
+                        <property name="action-target">false</property>
                         <property name="label" translatable="no">%CTL_COPY%</property>
                         <property name="use-underline">True</property>
                       </object>
                     </child>
                     <child>
-                      <object class="GtkMenuItem">
+                      <object class="GtkMenuItem" id="menuitem-paste">
                         <property name="visible">True</property>
                         <property name="can-focus">False</property>
+                        <property name="action-name">control.paste</property>
                         <property name="label" translatable="no">%CTL_PASTE%</property>
                         <property name="use-underline">True</property>
                       </object>
@@ -90,6 +95,7 @@
                       <object class="GtkMenuItem">
                         <property name="visible">True</property>
                         <property name="can-focus">False</property>
+                        <property name="action-name">control.copy-to</property>
                         <property name="label" translatable="yes">Copy To Folder...</property>
                         <property name="use-underline">True</property>
                       </object>
@@ -98,6 +104,7 @@
                       <object class="GtkMenuItem">
                         <property name="visible">True</property>
                         <property name="can-focus">False</property>
+                        <property name="action-name">control.move-to</property>
                         <property name="label" translatable="yes">Move To Folder...</property>
                         <property name="use-underline">True</property>
                       </object>
@@ -109,17 +116,19 @@
                       </object>
                     </child>
                     <child>
-                      <object class="GtkMenuItem">
+                      <object class="GtkMenuItem" id="menuitem-select-all">
                         <property name="visible">True</property>
                         <property name="can-focus">False</property>
+                        <property name="action-name">win.select-all</property>
                         <property name="label" translatable="yes">Select All</property>
                         <property name="use-underline">True</property>
                       </object>
                     </child>
                     <child>
-                      <object class="GtkMenuItem">
+                      <object class="GtkMenuItem" id="menuitem-select-invert">
                         <property name="visible">True</property>
                         <property name="can-focus">False</property>
+                        <property name="action-name">win.select-invert</property>
                         <property name="label" translatable="yes">Invert Selection</property>
                         <property name="use-underline">True</property>
                       </object>
@@ -201,9 +210,10 @@
                       </object>
                     </child>
                     <child>
-                      <object class="GtkMenuItem">
+                      <object class="GtkCheckMenuItem">
                         <property name="visible">True</property>
                         <property name="can-focus">False</property>
+                        <property name="action-name">win.status-bar</property>
                         <property name="label" translatable="yes">Status Bar</property>
                         <property name="use-underline">True</property>
                       </object>
@@ -226,38 +236,51 @@
                       <object class="GtkMenuItem">
                         <property name="visible">True</property>
                         <property name="can-focus">False</property>
+                        <property name="action-name">win.view-thumbnails</property>
                         <property name="label" translatable="yes">Thumbnails</property>
                         <property name="use-underline">True</property>
                       </object>
                     </child>
                     <child>
-                      <object class="GtkMenuItem">
+                      <object class="GtkCheckMenuItem">
                         <property name="visible">True</property>
                         <property name="can-focus">False</property>
+                        <property name="action-name">win.view-mode</property>
+                        <property name="action-target">'tiles'</property>
+                        <property name="draw-as-radio">True</property>
                         <property name="label" translatable="yes">Tiles</property>
                         <property name="use-underline">True</property>
                       </object>
                     </child>
                     <child>
-                      <object class="GtkMenuItem">
+                      <object class="GtkCheckMenuItem">
                         <property name="visible">True</property>
                         <property name="can-focus">False</property>
+                        <property name="action-name">win.view-mode</property>
+                        <property name="action-target">'icons'</property>
+                        <property name="draw-as-radio">True</property>
                         <property name="label" translatable="yes">Icons</property>
                         <property name="use-underline">True</property>
                       </object>
                     </child>
                     <child>
-                      <object class="GtkMenuItem">
+                      <object class="GtkCheckMenuItem">
                         <property name="visible">True</property>
                         <property name="can-focus">False</property>
+                        <property name="action-name">win.view-mode</property>
+                        <property name="action-target">'list'</property>
+                        <property name="draw-as-radio">True</property>
                         <property name="label" translatable="yes">List</property>
                         <property name="use-underline">True</property>
                       </object>
                     </child>
                     <child>
-                      <object class="GtkMenuItem">
+                      <object class="GtkCheckMenuItem">
                         <property name="visible">True</property>
                         <property name="can-focus">False</property>
+                        <property name="action-name">win.view-mode</property>
+                        <property name="action-target">'details'</property>
+                        <property name="draw-as-radio">True</property>
                         <property name="label" translatable="yes">Details</property>
                         <property name="use-underline">True</property>
                       </object>
@@ -367,9 +390,10 @@
                       </object>
                     </child>
                     <child>
-                      <object class="GtkMenuItem">
+                      <object class="GtkMenuItem" id="menuitem-refresh">
                         <property name="visible">True</property>
                         <property name="can-focus">False</property>
+                        <property name="action-name">win.refresh</property>
                         <property name="label" translatable="yes">Refresh</property>
                         <property name="use-underline">True</property>
                       </object>

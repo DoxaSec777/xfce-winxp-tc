@@ -16,6 +16,10 @@ static void wintc_exp_standard_toolbar_constructed(
     GObject* object
 );
 
+static void on_views_button_clicked(
+    GtkToolButton* button,
+    gpointer       user_data
+);
 static GtkToolItem* create_toolbar_item_from_char(
     WinTCExpStandardToolbar* toolbar_std,
     gchar                    c
@@ -482,9 +486,8 @@ static GtkToolItem* create_toolbar_item_from_char(
 
             break;
 
-        // TODO: Implement this
-        //
         case 'v':
+        {
             ret = gtk_menu_tool_button_new(NULL, NULL);
 
             setup_toolbar_button(
@@ -499,7 +502,27 @@ static GtkToolItem* create_toolbar_item_from_char(
                 )
             );
 
+            static const struct { const gchar* label; const gchar* action; }
+                s_modes[] = {
+                    { "Thumbnails", "win.view-thumbnails" },
+                    { "Tiles",      "win.view-mode::tiles" },
+                    { "Icons",      "win.view-mode::icons" },
+                    { "List",       "win.view-mode::list" },
+                    { "Details",    "win.view-mode::details" }
+                };
+            GMenu* model = g_menu_new();
+
+            for (guint i = 0; i < G_N_ELEMENTS(s_modes); i++)
+            {
+                g_menu_append(model, s_modes[i].label, s_modes[i].action);
+            }
+
+            GtkWidget* menu = gtk_menu_new_from_model(G_MENU_MODEL(model));
+            g_object_unref(model);
+            gtk_menu_tool_button_set_menu(GTK_MENU_TOOL_BUTTON(ret), menu);
+            g_signal_connect(ret, "clicked", G_CALLBACK(on_views_button_clicked), NULL);
             break;
+        }
 
         case '|':
             ret = gtk_separator_tool_item_new();
@@ -624,6 +647,24 @@ static void repopulate_toolbar(
     }
 
     sync_sidebar_buttons(toolbar_std);
+}
+
+static void on_views_button_clicked(
+    GtkToolButton* button,
+    WINTC_UNUSED(gpointer user_data)
+)
+{
+    GtkWidget* menu = gtk_menu_tool_button_get_menu(GTK_MENU_TOOL_BUTTON(button));
+    GdkEvent* event = gtk_get_current_event();
+
+    gtk_menu_popup_at_widget(
+        GTK_MENU(menu), GTK_WIDGET(button),
+        GDK_GRAVITY_SOUTH_WEST, GDK_GRAVITY_NORTH_WEST, event
+    );
+    if (event)
+    {
+        gdk_event_free(event);
+    }
 }
 
 static void setup_toolbar_button(

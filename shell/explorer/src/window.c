@@ -34,6 +34,12 @@ enum
     N_PROPERTIES
 };
 
+enum
+{
+    SIGNAL_SELECTION_CHANGED = 0,
+    N_SIGNALS
+};
+
 typedef enum _WinTCExplorerNavMode
 {
     WINTC_EXPLORER_NAV_NONE,
@@ -81,6 +87,9 @@ static GtkWidget* wintc_explorer_window_get_ext_widget(
     gpointer           ctx
 );
 
+static WinTCIShextView* wintc_explorer_window_x_get_current_view(
+    WinTCIShextShellWindow* shwnd
+);
 static void wintc_explorer_window_x_get_location(
     WinTCIShextShellWindow* shwnd,
     WinTCShextPathInfo*     path_info
@@ -125,6 +134,10 @@ static void wintc_explorer_window_switch_mode_to(
     WinTCExplorerWindow*    wnd,
     WinTCExplorerWindowMode mode
 );
+static void wintc_explorer_window_track_selection(
+    WinTCExplorerWindow* wnd,
+    GList*               items
+);
 static void wintc_explorer_window_update_file_menu(
     WinTCExplorerWindow* wnd
 );
@@ -161,6 +174,37 @@ static void action_nav_up(
     GSimpleAction* action,
     GVariant*      parameter,
     gpointer       user_data
+);
+static void action_refresh(
+    GSimpleAction* action,
+    GVariant*      parameter,
+    gpointer       user_data
+);
+static void action_select_all(
+    GSimpleAction* action,
+    GVariant*      parameter,
+    gpointer       user_data
+);
+static void action_select_invert(
+    GSimpleAction* action,
+    GVariant*      parameter,
+    gpointer       user_data
+);
+
+static gboolean wintc_explorer_window_activate_view_action(
+    WinTCExplorerWindow* wnd,
+    const gchar*         action_name,
+    GVariant*            parameter
+);
+static void wintc_explorer_window_handle_key(
+    WinTCExplorerWindow* wnd,
+    GdkEventKey*         event
+);
+static void wintc_explorer_window_set_menu_accel(
+    GtkBuilder*     builder,
+    const gchar*    id,
+    guint           accel_key,
+    GdkModifierType accel_mods
 );
 
 static void on_browser_load_changed(
@@ -199,7 +243,43 @@ static const gchar* S_TITLE_INTERNET        =
 static const gchar* S_TITLE_FORMAT_INTERNET =
     "%s - Microsoft Internet Explorer";
 
+static void action_view_mode(
+    GSimpleAction* action,
+    GVariant*      value,
+    gpointer       user_data
+);
+static void action_status_bar(
+    GSimpleAction* action,
+    GVariant*      value,
+    gpointer       user_data
+);
+static void wintc_explorer_window_update_status_bar(
+    WinTCExplorerWindow* wnd
+);
+static void on_status_row_inserted(
+    GtkTreeModel* model,
+    GtkTreePath*  path,
+    GtkTreeIter*  iter,
+    gpointer      user_data
+);
+static void on_status_row_deleted(
+    GtkTreeModel* model,
+    GtkTreePath*  path,
+    gpointer      user_data
+);
+
 static GActionEntry s_window_actions[] = {
+    {
+        .name         = "status-bar",
+        .state        = "false",
+        .change_state = action_status_bar
+    },
+    {
+        .name           = "view-mode",
+        .parameter_type = "s",
+        .state          = "'icons'",
+        .change_state   = action_view_mode
+    },
     {
         .name           = "about",
         .activate       = action_about,
@@ -241,10 +321,32 @@ static GActionEntry s_window_actions[] = {
         .parameter_type = NULL,
         .state          = NULL,
         .change_state   = NULL
+    },
+    {
+        .name           = "refresh",
+        .activate       = action_refresh,
+        .parameter_type = NULL,
+        .state          = NULL,
+        .change_state   = NULL
+    },
+    {
+        .name           = "select-all",
+        .activate       = action_select_all,
+        .parameter_type = NULL,
+        .state          = NULL,
+        .change_state   = NULL
+    },
+    {
+        .name           = "select-invert",
+        .activate       = action_select_invert,
+        .parameter_type = NULL,
+        .state          = NULL,
+        .change_state   = NULL
     }
 };
 
 static GParamSpec* wintc_explorer_window_properties[N_PROPERTIES] = { 0 };
+static gint        wintc_explorer_window_signals[N_SIGNALS]       = { 0 };
 
 //
 // GTK OOP CLASS/INSTANCE DEFINITIONS
@@ -294,12 +396,18 @@ struct _WinTCExplorerWindow
     WinTCShListViewBehaviour* behaviour_icons;
     GActionGroup*             view_actions;
 
+    GList* last_selection;
+
     // File menu (dynamic, built from the current view)
     //
     GMenu*     menu_file;
     GtkWidget* menuitem_file;
 
     GtkWidget* pane_view;
+    GtkWidget* status_bar;
+    GtkWidget* status_count;
+    GtkWidget* status_place;
+    guint      status_update_id;
 
     GtkWidget* box_toolbars;
 
@@ -386,6 +494,19 @@ static void wintc_explorer_window_class_init(
         N_PROPERTIES,
         wintc_explorer_window_properties
     );
+
+    wintc_explorer_window_signals[SIGNAL_SELECTION_CHANGED] =
+        g_signal_new(
+            "selection-changed",
+            G_TYPE_FROM_CLASS(object_class),
+            G_SIGNAL_RUN_FIRST,
+            0,
+            NULL,
+            NULL,
+            g_cclosure_marshal_VOID__VOID,
+            G_TYPE_NONE,
+            0
+        );
 }
 
 static void wintc_explorer_window_init(
@@ -426,12 +547,32 @@ static void wintc_explorer_window_init(
         FALSE
     );
 
-    // FIXME: Don't know what the default size should be
+    // Windows sizes new windows (CW_USEDEFAULT) to 3/4 of the monitor's work
+    // area, eg. 768x553 at 1024x768 with the taskbar
     //
+    GdkDisplay*  display  = gdk_display_get_default();
+    GdkMonitor*  monitor  = NULL;
+    GdkRectangle workarea = { 0, 0, 667, 467 }; // ie. 500x350 below
+
+    if (display)
+    {
+        monitor = gdk_display_get_primary_monitor(display);
+
+        if (!monitor && gdk_display_get_n_monitors(display) > 0)
+        {
+            monitor = gdk_display_get_monitor(display, 0);
+        }
+    }
+
+    if (monitor)
+    {
+        gdk_monitor_get_workarea(monitor, &workarea);
+    }
+
     gtk_window_set_default_size(
         GTK_WINDOW(self),
-        500,
-        350
+        workarea.width  * 3 / 4,
+        workarea.height * 3 / 4
     );
 
     // Initialize UI
@@ -455,6 +596,50 @@ static void wintc_explorer_window_init(
         GTK_WIDGET(gtk_builder_get_object(builder, "throbber"));
     self->menuitem_file =
         GTK_WIDGET(gtk_builder_get_object(builder, "menuitem-file"));
+
+    // Show the shortcuts in the Edit menu like Windows does
+    //
+    wintc_explorer_window_set_menu_accel(
+        builder,
+        "menuitem-cut",
+        GDK_KEY_X,
+        GDK_CONTROL_MASK
+    );
+    wintc_explorer_window_set_menu_accel(
+        builder,
+        "menuitem-copy",
+        GDK_KEY_C,
+        GDK_CONTROL_MASK
+    );
+    wintc_explorer_window_set_menu_accel(
+        builder,
+        "menuitem-paste",
+        GDK_KEY_V,
+        GDK_CONTROL_MASK
+    );
+    wintc_explorer_window_set_menu_accel(
+        builder,
+        "menuitem-select-all",
+        GDK_KEY_A,
+        GDK_CONTROL_MASK
+    );
+
+    self->status_bar   = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    self->status_count = gtk_label_new(NULL);
+    self->status_place = gtk_label_new("My Computer"); // FIXME: Localise
+
+    wintc_widget_add_style_class(self->status_bar, "wintc-explorer-status");
+    wintc_widget_add_style_class(self->status_place, "place");
+    gtk_label_set_xalign(GTK_LABEL(self->status_count), 0.0f);
+    gtk_label_set_xalign(GTK_LABEL(self->status_place), 0.0f);
+    gtk_box_pack_start(GTK_BOX(self->status_bar), self->status_count,
+                       TRUE, TRUE, 0);
+    gtk_box_pack_end(GTK_BOX(self->status_bar), self->status_place,
+                     FALSE, FALSE, 0);
+    gtk_widget_set_no_show_all(self->status_bar, TRUE);
+    gtk_widget_show(self->status_count);
+    gtk_widget_show(self->status_place);
+    gtk_box_pack_end(GTK_BOX(main_box), self->status_bar, FALSE, FALSE, 0);
 
     gtk_container_add(GTK_CONTAINER(self), main_box);
 
@@ -590,10 +775,11 @@ static void wintc_explorer_window_ishext_shell_window_interface_init(
     WinTCIShextShellWindowInterface* iface
 )
 {
-    iface->get_location    = wintc_explorer_window_x_get_location;
-    iface->get_mode        = wintc_explorer_window_x_get_mode;
-    iface->navigate        = wintc_explorer_window_x_navigate;
-    iface->navigate_simple = wintc_explorer_window_x_navigate_simple;
+    iface->get_location     = wintc_explorer_window_x_get_location;
+    iface->get_mode         = wintc_explorer_window_x_get_mode;
+    iface->navigate         = wintc_explorer_window_x_navigate;
+    iface->navigate_simple  = wintc_explorer_window_x_navigate_simple;
+    iface->get_current_view = wintc_explorer_window_x_get_current_view;
 }
 
 //
@@ -620,32 +806,18 @@ static void wintc_explorer_window_constructed(
     //
     wnd->nav_interactive = TRUE;
 
-    if (!wnd->initial_path)
-    {
-        wintc_explorer_window_toggle_sidebar(
-            wnd,
-            WINTC_EXPLORER_SIDEBAR_ID_FOLDERS
-        );
+    // Both the Windows Explorer launcher and folder shortcuts use the same
+    // task pane. The Folders button remains an explicit choice.
+    wintc_explorer_window_toggle_sidebar(
+        wnd,
+        WINTC_EXPLORER_SIDEBAR_ID_WEB
+    );
 
-        // Nav to desktop if there's no path
-        //
-        wintc_explorer_window_do_navigation_via_path(
-            wnd,
-            wintc_sh_get_place_path(WINTC_SH_PLACE_DESKTOP)
-        );
-    }
-    else
-    {
-        wintc_explorer_window_toggle_sidebar(
-            wnd,
-            WINTC_EXPLORER_SIDEBAR_ID_WEB
-        );
-
-        wintc_explorer_window_do_navigation_via_path(
-            wnd,
-            wnd->initial_path
-        );
-    }
+    wintc_explorer_window_do_navigation_via_path(
+        wnd,
+        wnd->initial_path ? wnd->initial_path :
+            wintc_sh_get_place_path(WINTC_SH_PLACE_DOCUMENTS)
+    );
 
     (G_OBJECT_CLASS(wintc_explorer_window_parent_class))->constructed(object);
 }
@@ -656,6 +828,7 @@ static void wintc_explorer_window_dispose(
 {
     WinTCExplorerWindow* wnd = WINTC_EXPLORER_WINDOW(object);
 
+    g_clear_handle_id(&(wnd->status_update_id), g_source_remove);
     g_clear_object(&(wnd->behaviour_icons));
     g_clear_object(&(wnd->view_actions));
     g_clear_object(&(wnd->menu_file));
@@ -679,6 +852,7 @@ static void wintc_explorer_window_dispose(
         &(wnd->history_forward),
         (GDestroyNotify) wintc_shext_path_info_free
     );
+    g_clear_list(&(wnd->last_selection), NULL);
 
     if (wnd->map_lib_to_toolbar_info)
     {
@@ -920,6 +1094,20 @@ static GtkWidget* wintc_explorer_window_get_ext_widget(
 //
 // INTERFACE METHODS (WinTCIShextShellWindow)
 //
+static WinTCIShextView* wintc_explorer_window_x_get_current_view(
+    WinTCIShextShellWindow* shwnd
+)
+{
+    WinTCExplorerWindow* wnd = WINTC_EXPLORER_WINDOW(shwnd);
+
+    if (wnd->mode != WINTC_EXPLORER_WINDOW_MODE_LOCAL || !(wnd->browser))
+    {
+        return NULL;
+    }
+
+    return wintc_sh_browser_get_current_view(wnd->browser);
+}
+
 static void wintc_explorer_window_x_get_location(
     WinTCIShextShellWindow* shwnd,
     WinTCShextPathInfo*     path_info
@@ -1101,12 +1289,11 @@ void wintc_explorer_window_toggle_sidebar(
         g_strcmp0(wnd->active_sidebar_id, sidebar_id) == 0 ?
             NULL : sidebar_id;
 
-    // If we're to 'toggle off' the sidebar and we started with an initial path
-    // then we should toggle to the web view sidebar
+    // Closing Folders or Search restores the common tasks.
     //
-    if (!to_select && wnd->initial_path)
+    if (!to_select)
     {
-        to_select = "web";
+        to_select = WINTC_EXPLORER_SIDEBAR_ID_WEB;
     }
 
     g_object_set(
@@ -1441,6 +1628,15 @@ static void wintc_explorer_window_switch_mode_to(
                     wnd
                 );
 
+                GtkTreeModel* model = wintc_ctl_list_view_get_model(
+                    WINTC_CTL_LIST_VIEW(wnd->listview_browser)
+                );
+
+                g_signal_connect_object(model, "row-inserted",
+                    G_CALLBACK(on_status_row_inserted), wnd, 0);
+                g_signal_connect_object(model, "row-deleted",
+                    G_CALLBACK(on_status_row_deleted), wnd, 0);
+
                 gtk_widget_show(wnd->listview_browser);
             }
 
@@ -1521,10 +1717,48 @@ static void wintc_explorer_window_switch_mode_to(
 
     g_free(wnd_title);
 
+    wintc_explorer_window_update_status_bar(wnd);
+
     // Emit signal for things like toolbars etc.
     //
     _wintc_ishext_shell_window_mode_changed(
         WINTC_ISHEXT_SHELL_WINDOW(wnd)
+    );
+}
+
+static void wintc_explorer_window_track_selection(
+    WinTCExplorerWindow* wnd,
+    GList*               items
+)
+{
+    GList* iter_last = wnd->last_selection;
+    GList* iter_new  = items;
+
+    while (
+        iter_last && iter_new &&
+        iter_last->data == iter_new->data
+    )
+    {
+        iter_last = iter_last->next;
+        iter_new  = iter_new->next;
+    }
+
+    if (!iter_last && !iter_new)
+    {
+        return;
+    }
+
+    // The selection is different, let anyone interested (eg. the details in
+    // the web view sidebar) know about it
+    //
+    g_list_free(wnd->last_selection);
+    wnd->last_selection = g_list_copy(items);
+    wintc_explorer_window_update_status_bar(wnd);
+
+    g_signal_emit(
+        wnd,
+        wintc_explorer_window_signals[SIGNAL_SELECTION_CHANGED],
+        0
     );
 }
 
@@ -1552,7 +1786,12 @@ static void wintc_explorer_window_update_file_menu(
     if (view)
     {
         items = wintc_explorer_window_get_selected_items(wnd);
+    }
 
+    wintc_explorer_window_track_selection(wnd, items);
+
+    if (view)
+    {
         if (items)
         {
             model =
@@ -1576,6 +1815,8 @@ static void wintc_explorer_window_update_file_menu(
                 g_steal_pointer(&items)
             );
         }
+
+        g_list_free(items);
     }
 
     if (model)
@@ -1768,6 +2009,170 @@ static void wintc_explorer_window_update_history(
     wintc_shext_path_info_free_data(&path_info);
 }
 
+static gboolean wintc_explorer_window_activate_view_action(
+    WinTCExplorerWindow* wnd,
+    const gchar*         action_name,
+    GVariant*            parameter
+)
+{
+    if (
+        !wnd->view_actions ||
+        !g_action_group_get_action_enabled(wnd->view_actions, action_name)
+    )
+    {
+        if (parameter)
+        {
+            g_variant_unref(g_variant_ref_sink(parameter));
+        }
+
+        return FALSE;
+    }
+
+    g_action_group_activate_action(
+        wnd->view_actions,
+        action_name,
+        parameter
+    );
+
+    return TRUE;
+}
+
+static void wintc_explorer_window_handle_key(
+    WinTCExplorerWindow* wnd,
+    GdkEventKey*         event
+)
+{
+    // Keyboard shortcuts from Windows Explorer
+    //
+    GActionGroup*   wnd_actions = G_ACTION_GROUP(wnd);
+    const gchar*    wnd_action  = NULL;
+    GdkModifierType mods        =
+        event->state & gtk_accelerator_get_default_mod_mask();
+
+    switch (gdk_keyval_to_lower(event->keyval))
+    {
+        case GDK_KEY_F2:
+            if (!mods)
+            {
+                wintc_explorer_window_activate_view_action(wnd, "rename", NULL);
+            }
+            break;
+
+        // NOTE: Shift+Delete is picked up by the delete action itself
+        //
+        case GDK_KEY_Delete:
+        case GDK_KEY_KP_Delete:
+            wintc_explorer_window_activate_view_action(wnd, "delete", NULL);
+            break;
+
+        case GDK_KEY_c:
+            if (mods == GDK_CONTROL_MASK)
+            {
+                wintc_explorer_window_activate_view_action(
+                    wnd,
+                    "copymove",
+                    g_variant_new_boolean(FALSE)
+                );
+            }
+
+            break;
+
+        case GDK_KEY_x:
+            if (mods == GDK_CONTROL_MASK)
+            {
+                // The Recycle Bin only knows cut
+                //
+                if (
+                    !wintc_explorer_window_activate_view_action(
+                        wnd,
+                        "copymove",
+                        g_variant_new_boolean(TRUE)
+                    )
+                )
+                {
+                    wintc_explorer_window_activate_view_action(
+                        wnd,
+                        "cut",
+                        NULL
+                    );
+                }
+            }
+
+            break;
+
+        case GDK_KEY_v:
+            if (mods == GDK_CONTROL_MASK)
+            {
+                wintc_explorer_window_activate_view_action(
+                    wnd,
+                    "paste",
+                    NULL
+                );
+            }
+
+            break;
+
+        case GDK_KEY_F5:
+            wnd_action = "refresh";
+            break;
+
+        case GDK_KEY_BackSpace:
+            wnd_action = "nav-up";
+            break;
+
+        case GDK_KEY_Left:
+            if (mods == GDK_MOD1_MASK)
+            {
+                wnd_action = "nav-back";
+            }
+
+            break;
+
+        case GDK_KEY_Right:
+            if (mods == GDK_MOD1_MASK)
+            {
+                wnd_action = "nav-forward";
+            }
+
+            break;
+
+        default:
+            break;
+    }
+
+    if (
+        wnd_action &&
+        g_action_group_get_action_enabled(wnd_actions, wnd_action)
+    )
+    {
+        g_action_group_activate_action(wnd_actions, wnd_action, NULL);
+    }
+}
+
+static void wintc_explorer_window_set_menu_accel(
+    GtkBuilder*     builder,
+    const gchar*    id,
+    guint           accel_key,
+    GdkModifierType accel_mods
+)
+{
+    // Only for display, the keys themselves are handled in
+    // wintc_explorer_window_handle_key() so they don't steal Ctrl+C etc. from
+    // the address bar
+    //
+    GtkWidget* label =
+        gtk_bin_get_child(GTK_BIN(gtk_builder_get_object(builder, id)));
+
+    if (GTK_IS_ACCEL_LABEL(label))
+    {
+        gtk_accel_label_set_accel(
+            GTK_ACCEL_LABEL(label),
+            accel_key,
+            accel_mods
+        );
+    }
+}
+
 //
 // CALLBACKS
 //
@@ -1871,6 +2276,174 @@ static void action_nav_up(
     wintc_sh_browser_navigate_to_parent(wnd->browser);
 }
 
+static void action_refresh(
+    WINTC_UNUSED(GSimpleAction* action),
+    WINTC_UNUSED(GVariant*      parameter),
+    gpointer user_data
+)
+{
+    WinTCExplorerWindow* wnd = WINTC_EXPLORER_WINDOW(user_data);
+
+    wintc_sh_browser_refresh(wnd->browser);
+}
+
+static void wintc_explorer_window_update_status_bar(
+    WinTCExplorerWindow* wnd
+)
+{
+    if (!gtk_widget_get_visible(wnd->status_bar))
+    {
+        return;
+    }
+
+    if (wnd->mode != WINTC_EXPLORER_WINDOW_MODE_LOCAL || !wnd->listview_browser)
+    {
+        gtk_label_set_text(GTK_LABEL(wnd->status_count), "");
+        gtk_label_set_text(GTK_LABEL(wnd->status_place), "");
+        return;
+    }
+
+    GList* selected = wintc_sh_list_view_behaviour_get_selected_items(
+        wnd->behaviour_icons
+    );
+    GtkTreeModel* model = wintc_ctl_list_view_get_model(
+        WINTC_CTL_LIST_VIEW(wnd->listview_browser)
+    );
+    guint count = selected ? g_list_length(selected) :
+        (guint) gtk_tree_model_iter_n_children(model, NULL);
+    const gchar* format = selected ?
+        (count == 1 ? "%u object selected" : "%u objects selected") :
+        (count == 1 ? "%u object" : "%u objects"); // FIXME: Localise
+    gchar* text = g_strdup_printf(format, count);
+
+    gtk_label_set_text(GTK_LABEL(wnd->status_count), text);
+    gtk_label_set_text(GTK_LABEL(wnd->status_place), "My Computer");
+    g_free(text);
+    g_list_free(selected);
+}
+
+static gboolean update_status_bar_idle(gpointer user_data)
+{
+    WinTCExplorerWindow* wnd = WINTC_EXPLORER_WINDOW(user_data);
+
+    wnd->status_update_id = 0;
+    wintc_explorer_window_update_status_bar(wnd);
+    return G_SOURCE_REMOVE;
+}
+
+static void on_status_row_deleted(
+    WINTC_UNUSED(GtkTreeModel* model),
+    WINTC_UNUSED(GtkTreePath* path),
+    gpointer user_data
+)
+{
+    WinTCExplorerWindow* wnd = WINTC_EXPLORER_WINDOW(user_data);
+
+    if (gtk_widget_get_visible(wnd->status_bar) && !wnd->status_update_id)
+    {
+        wnd->status_update_id = g_idle_add(update_status_bar_idle, wnd);
+    }
+}
+
+static void on_status_row_inserted(
+    GtkTreeModel* model,
+    GtkTreePath*  path,
+    WINTC_UNUSED(GtkTreeIter* iter),
+    gpointer user_data
+)
+{
+    on_status_row_deleted(model, path, user_data);
+}
+
+static void action_status_bar(
+    GSimpleAction* action,
+    GVariant*      value,
+    gpointer       user_data
+)
+{
+    WinTCExplorerWindow* wnd = WINTC_EXPLORER_WINDOW(user_data);
+
+    gtk_widget_set_visible(wnd->status_bar, g_variant_get_boolean(value));
+    g_simple_action_set_state(action, value);
+    wintc_explorer_window_update_status_bar(wnd);
+}
+
+static void action_view_mode(
+    GSimpleAction* action,
+    GVariant*      value,
+    gpointer       user_data
+)
+{
+    WinTCExplorerWindow* wnd = WINTC_EXPLORER_WINDOW(user_data);
+    const gchar* requested = g_variant_get_string(value, NULL);
+    WinTCCtlListViewMode mode;
+
+    if (!wnd->behaviour_icons || !gtk_widget_get_mapped(wnd->listview_browser))
+    {
+        return;
+    }
+
+    if (g_str_equal(requested, "tiles"))
+    {
+        mode = WINTC_CTL_LIST_VIEW_MODE_TILE;
+    }
+    else if (g_str_equal(requested, "icons"))
+    {
+        mode = WINTC_CTL_LIST_VIEW_MODE_LARGE_ICON;
+    }
+    else if (g_str_equal(requested, "list"))
+    {
+        mode = WINTC_CTL_LIST_VIEW_MODE_LIST;
+    }
+    else if (g_str_equal(requested, "details"))
+    {
+        mode = WINTC_CTL_LIST_VIEW_MODE_DETAILS;
+    }
+    else
+    {
+        return;
+    }
+
+    wintc_sh_list_view_behaviour_set_view_mode(wnd->behaviour_icons, mode);
+    g_simple_action_set_state(action, value);
+}
+
+static void action_select_all(
+    WINTC_UNUSED(GSimpleAction* action),
+    WINTC_UNUSED(GVariant*      parameter),
+    gpointer user_data
+)
+{
+    WinTCExplorerWindow* wnd = WINTC_EXPLORER_WINDOW(user_data);
+
+    if (!wnd->listview_browser || !gtk_widget_get_mapped(wnd->listview_browser))
+    {
+        return;
+    }
+
+    wintc_ctl_list_view_select_all(WINTC_CTL_LIST_VIEW(wnd->listview_browser));
+    wintc_explorer_window_update_file_menu(wnd);
+}
+
+static void action_select_invert(
+    WINTC_UNUSED(GSimpleAction* action),
+    WINTC_UNUSED(GVariant*      parameter),
+    gpointer user_data
+)
+{
+    WinTCExplorerWindow* wnd = WINTC_EXPLORER_WINDOW(user_data);
+
+    if (!wnd->listview_browser || !gtk_widget_get_mapped(wnd->listview_browser))
+    {
+        return;
+    }
+
+    wintc_ctl_list_view_invert_selection(
+        WINTC_CTL_LIST_VIEW(wnd->listview_browser)
+    );
+    wintc_explorer_window_update_file_menu(wnd);
+}
+
 static void on_browser_load_changed(
     WinTCShBrowser*         self,
     WinTCShBrowserLoadEvent load_event,
@@ -1945,6 +2518,32 @@ static void on_browser_load_changed(
             break;
 
         case WINTC_SH_BROWSER_LOAD_FINISHED:
+            {
+                const gchar* view_mode = "icons";
+
+                switch (wintc_ctl_list_view_get_view_mode(
+                    WINTC_CTL_LIST_VIEW(wnd->listview_browser)))
+                {
+                    case WINTC_CTL_LIST_VIEW_MODE_TILE:
+                        view_mode = "tiles";
+                        break;
+                    case WINTC_CTL_LIST_VIEW_MODE_LIST:
+                        view_mode = "list";
+                        break;
+                    case WINTC_CTL_LIST_VIEW_MODE_DETAILS:
+                        view_mode = "details";
+                        break;
+                    default:
+                        break;
+                }
+                g_simple_action_set_state(
+                    G_SIMPLE_ACTION(g_action_map_lookup_action(
+                        G_ACTION_MAP(wnd), "view-mode"
+                    )),
+                    g_variant_new_string(view_mode)
+                );
+            }
+
             wnd_title =
                 g_strdup_printf(
                     S_TITLE_FORMAT_LOCAL,
@@ -1982,6 +2581,7 @@ static void on_browser_load_changed(
             );
 
             wintc_explorer_window_update_file_menu(wnd);
+            wintc_explorer_window_update_status_bar(wnd);
 
             break;
     }
@@ -2142,37 +2742,28 @@ static void on_listview_browser_event_after(
     // be up to date BEFORE it is popped up, otherwise GTK will not size the
     // menu correctly
     //
-    // NOTE: Using event-after because the list view stops the release
-    //       events
+    // Use event-after so we see the updated selection even when the list
+    // view consumes the event. A context menu can grab the button release,
+    // so synchronize the selection on secondary button press as well.
     //
     WinTCExplorerWindow* wnd = WINTC_EXPLORER_WINDOW(user_data);
 
     switch (event->type)
     {
+        case GDK_BUTTON_PRESS:
+            if (((GdkEventButton*) event)->button == GDK_BUTTON_SECONDARY)
+            {
+                wintc_explorer_window_update_file_menu(wnd);
+            }
+            break;
+
         case GDK_BUTTON_RELEASE:
         case GDK_KEY_RELEASE:
             wintc_explorer_window_update_file_menu(wnd);
             break;
 
-        // Delete key deletes the selection, same as File -> Delete
-        //
         case GDK_KEY_PRESS:
-            if (
-                ((GdkEventKey*) event)->keyval == GDK_KEY_Delete &&
-                wnd->view_actions &&
-                g_action_group_get_action_enabled(
-                    wnd->view_actions,
-                    "delete"
-                )
-            )
-            {
-                g_action_group_activate_action(
-                    wnd->view_actions,
-                    "delete",
-                    NULL
-                );
-            }
-
+            wintc_explorer_window_handle_key(wnd, (GdkEventKey*) event);
             break;
 
         default:
