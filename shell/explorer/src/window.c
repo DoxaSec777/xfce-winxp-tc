@@ -125,11 +125,19 @@ static void wintc_explorer_window_switch_mode_to(
     WinTCExplorerWindow*    wnd,
     WinTCExplorerWindowMode mode
 );
+static void wintc_explorer_window_update_file_menu(
+    WinTCExplorerWindow* wnd
+);
 static void wintc_explorer_window_update_history(
     WinTCExplorerWindow* wnd
 );
 
 static void action_about(
+    GSimpleAction* action,
+    GVariant*      parameter,
+    gpointer       user_data
+);
+static void action_close(
     GSimpleAction* action,
     GVariant*      parameter,
     gpointer       user_data
@@ -160,6 +168,15 @@ static void on_browser_load_changed(
     WinTCShBrowserLoadEvent load_event,
     gpointer                user_data
 );
+static void on_menuitem_file_select(
+    GtkMenuItem* self,
+    gpointer     user_data
+);
+static void on_listview_browser_event_after(
+    GtkWidget* self,
+    GdkEvent*  event,
+    gpointer   user_data
+);
 static void on_webkit_browser_notify_title(
     GObject*    self,
     GParamSpec* pspec,
@@ -186,6 +203,13 @@ static GActionEntry s_window_actions[] = {
     {
         .name           = "about",
         .activate       = action_about,
+        .parameter_type = NULL,
+        .state          = NULL,
+        .change_state   = NULL
+    },
+    {
+        .name           = "close",
+        .activate       = action_close,
         .parameter_type = NULL,
         .state          = NULL,
         .change_state   = NULL
@@ -268,6 +292,12 @@ struct _WinTCExplorerWindow
     // UI
     //
     WinTCShListViewBehaviour* behaviour_icons;
+    GActionGroup*             view_actions;
+
+    // File menu (dynamic, built from the current view)
+    //
+    GMenu*     menu_file;
+    GtkWidget* menuitem_file;
 
     GtkWidget* pane_view;
 
@@ -423,8 +453,29 @@ static void wintc_explorer_window_init(
         GTK_WIDGET(gtk_builder_get_object(builder, "pane-view"));
     self->throbber =
         GTK_WIDGET(gtk_builder_get_object(builder, "throbber"));
+    self->menuitem_file =
+        GTK_WIDGET(gtk_builder_get_object(builder, "menuitem-file"));
 
     gtk_container_add(GTK_CONTAINER(self), main_box);
+
+    // Set up the File menu, the content is populated from the current view
+    // each time the menu is opened
+    //
+    self->menu_file = g_menu_new();
+
+    gtk_menu_item_set_submenu(
+        GTK_MENU_ITEM(self->menuitem_file),
+        gtk_menu_new_from_model(G_MENU_MODEL(self->menu_file))
+    );
+
+    g_signal_connect(
+        self->menuitem_file,
+        "select",
+        G_CALLBACK(on_menuitem_file_select),
+        self
+    );
+
+    wintc_explorer_window_update_file_menu(self);
 
     g_object_unref(builder);
 
@@ -606,6 +657,8 @@ static void wintc_explorer_window_dispose(
     WinTCExplorerWindow* wnd = WINTC_EXPLORER_WINDOW(object);
 
     g_clear_object(&(wnd->behaviour_icons));
+    g_clear_object(&(wnd->view_actions));
+    g_clear_object(&(wnd->menu_file));
     g_clear_object(&(wnd->browser));
     g_clear_object(&(wnd->fldr_opts));
     g_clear_object(&(wnd->shext_host));
@@ -1381,6 +1434,13 @@ static void wintc_explorer_window_switch_mode_to(
                         wnd->browser
                     );
 
+                g_signal_connect(
+                    wnd->listview_browser,
+                    "event-after",
+                    G_CALLBACK(on_listview_browser_event_after),
+                    wnd
+                );
+
                 gtk_widget_show(wnd->listview_browser);
             }
 
@@ -1466,6 +1526,92 @@ static void wintc_explorer_window_switch_mode_to(
     _wintc_ishext_shell_window_mode_changed(
         WINTC_ISHEXT_SHELL_WINDOW(wnd)
     );
+}
+
+static void wintc_explorer_window_update_file_menu(
+    WinTCExplorerWindow* wnd
+)
+{
+    GList*           items = NULL;
+    GMenuModel*      model = NULL;
+    WinTCIShextView* view  = NULL;
+
+    g_menu_remove_all(wnd->menu_file);
+
+    // Retrieve the operations from the view - either for the selected item,
+    // or for the view itself if nothing is selected
+    //
+    if (
+        wnd->mode == WINTC_EXPLORER_WINDOW_MODE_LOCAL &&
+        wnd->browser
+    )
+    {
+        view = wintc_sh_browser_get_current_view(wnd->browser);
+    }
+
+    if (view)
+    {
+        items = wintc_explorer_window_get_selected_items(wnd);
+
+        if (items)
+        {
+            model =
+                wintc_ishext_view_get_operations_for_item(
+                    view,
+                    GPOINTER_TO_UINT(items->data)
+                );
+        }
+        else
+        {
+            model = wintc_ishext_view_get_operations_for_view(view);
+        }
+
+        // NOTE: The view takes ownership of the item list
+        //
+        if (wnd->view_actions)
+        {
+            wintc_ishext_view_update_actions(
+                view,
+                wnd->view_actions,
+                g_steal_pointer(&items)
+            );
+        }
+    }
+
+    if (model)
+    {
+        gint n_items = g_menu_model_get_n_items(model);
+
+        for (gint i = 0; i < n_items; i++)
+        {
+            GMenuItem* item = g_menu_item_new_from_model(model, i);
+
+            g_menu_append_item(wnd->menu_file, item);
+
+            g_object_unref(item);
+        }
+
+        g_object_unref(model);
+    }
+
+    // Close is always present at the end
+    //
+    GMenu* section_close = g_menu_new();
+
+    g_menu_append(
+        section_close,
+        wintc_lc_get_control_text(WINTC_CTLTXT_CLOSE, WINTC_PUNC_NONE),
+        "win.close"
+    );
+
+    g_menu_append_section(
+        wnd->menu_file,
+        NULL,
+        G_MENU_MODEL(section_close)
+    );
+
+    g_object_unref(section_close);
+    g_list_free(items);
 }
 
 static void wintc_explorer_window_update_history(
@@ -1625,6 +1771,15 @@ static void wintc_explorer_window_update_history(
 //
 // CALLBACKS
 //
+static void action_close(
+    WINTC_UNUSED(GSimpleAction* action),
+    WINTC_UNUSED(GVariant*      parameter),
+    gpointer user_data
+)
+{
+    gtk_window_close(GTK_WINDOW(user_data));
+}
+
 static void action_about(
     WINTC_UNUSED(GSimpleAction* action),
     WINTC_UNUSED(GVariant*      parameter),
@@ -1810,6 +1965,24 @@ static void on_browser_load_changed(
                 WINTC_CTL_ANIMATION_INFINITE
             );
 
+            // Expose the view's actions to the menu bar (File menu)
+            //
+            g_clear_object(&(wnd->view_actions));
+
+            wnd->view_actions =
+                wintc_ishext_view_get_actions(
+                    wintc_sh_browser_get_current_view(self),
+                    GTK_WINDOW(wnd)
+                );
+
+            gtk_widget_insert_action_group(
+                GTK_WIDGET(wnd),
+                "control",
+                wnd->view_actions
+            );
+
+            wintc_explorer_window_update_file_menu(wnd);
+
             break;
     }
 
@@ -1946,5 +2119,42 @@ static void on_webkit_browser_load_changed(
             break;
 
         default: break;
+    }
+}
+
+static void on_menuitem_file_select(
+    WINTC_UNUSED(GtkMenuItem* self),
+    gpointer user_data
+)
+{
+    wintc_explorer_window_update_file_menu(
+        WINTC_EXPLORER_WINDOW(user_data)
+    );
+}
+
+static void on_listview_browser_event_after(
+    WINTC_UNUSED(GtkWidget* self),
+    GdkEvent* event,
+    gpointer  user_data
+)
+{
+    // The selection may have changed, so update the File menu now - it must
+    // be up to date BEFORE it is popped up, otherwise GTK will not size the
+    // menu correctly
+    //
+    // NOTE: Using event-after because the list view stops the release
+    //       events
+    //
+    switch (event->type)
+    {
+        case GDK_BUTTON_RELEASE:
+        case GDK_KEY_RELEASE:
+            wintc_explorer_window_update_file_menu(
+                WINTC_EXPLORER_WINDOW(user_data)
+            );
+            break;
+
+        default:
+            break;
     }
 }
