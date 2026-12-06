@@ -3,30 +3,142 @@
   <menu id="menu">
     <section>
       <attribute name="label">File and Folder Tasks</attribute>
+      <attribute name="special">FILE_TASKS</attribute>
 
       <item>
         <attribute name="label">Make a new folder</attribute>
         <attribute name="icon">folder-new</attribute>
-        <attribute name="operation" type="i">80</attribute>
+        <attribute name="selection">none</attribute>
+        <attribute name="task-action">control.new(0)</attribute>
+      </item>
+
+      <item>
+        <attribute name="label">Rename this folder</attribute>
+        <attribute name="icon">edit-rename</attribute>
+        <attribute name="selection">folder</attribute>
+        <attribute name="task-action">control.rename</attribute>
+      </item>
+
+      <item>
+        <attribute name="label">Rename this file</attribute>
+        <attribute name="icon">edit-rename</attribute>
+        <attribute name="selection">file</attribute>
+        <attribute name="task-action">control.rename</attribute>
+      </item>
+
+      <item>
+        <attribute name="label">Move this folder</attribute>
+        <attribute name="icon">folder-move</attribute>
+        <attribute name="selection">folder</attribute>
+        <attribute name="task-action">control.move-to</attribute>
+      </item>
+
+      <item>
+        <attribute name="label">Move this file</attribute>
+        <attribute name="icon">folder-move</attribute>
+        <attribute name="selection">file</attribute>
+        <attribute name="task-action">control.move-to</attribute>
+      </item>
+
+      <item>
+        <attribute name="label">Move the selected items</attribute>
+        <attribute name="icon">folder-move</attribute>
+        <attribute name="selection">multiple</attribute>
+        <attribute name="task-action">control.move-to</attribute>
+      </item>
+
+      <item>
+        <attribute name="label">Copy this folder</attribute>
+        <attribute name="icon">edit-copy</attribute>
+        <attribute name="selection">folder</attribute>
+        <attribute name="task-action">control.copy-to</attribute>
+      </item>
+
+      <item>
+        <attribute name="label">Copy this file</attribute>
+        <attribute name="icon">edit-copy</attribute>
+        <attribute name="selection">file</attribute>
+        <attribute name="task-action">control.copy-to</attribute>
+      </item>
+
+      <item>
+        <attribute name="label">Copy the selected items</attribute>
+        <attribute name="icon">edit-copy</attribute>
+        <attribute name="selection">multiple</attribute>
+        <attribute name="task-action">control.copy-to</attribute>
       </item>
 
       <item>
         <attribute name="label">Publish this folder to the Web</attribute>
-        <attribute name="icon">network-workgroup</attribute> <!-- TEMP ICON -->
+        <attribute name="icon">network-workgroup</attribute>
+        <attribute name="selection">none-folder</attribute>
+      </item>
+
+      <item>
+        <attribute name="label">Publish this file to the Web</attribute>
+        <attribute name="icon">network-workgroup</attribute>
+        <attribute name="selection">file</attribute>
+      </item>
+
+      <item>
+        <attribute name="label">Publish the selected items to the Web</attribute>
+        <attribute name="icon">network-workgroup</attribute>
+        <attribute name="selection">multiple</attribute>
       </item>
 
       <item>
         <attribute name="label">Share this folder</attribute>
         <attribute name="icon">preferences-system-sharing</attribute>
+        <attribute name="selection">none-folder</attribute>
+      </item>
+
+      <item>
+        <attribute name="label">E-mail this folder's files</attribute>
+        <attribute name="icon">mail-send</attribute>
+        <attribute name="selection">folder</attribute>
+      </item>
+
+      <item>
+        <attribute name="label">E-mail this file</attribute>
+        <attribute name="icon">mail-send</attribute>
+        <attribute name="selection">file</attribute>
+      </item>
+
+      <item>
+        <attribute name="label">E-mail the selected items</attribute>
+        <attribute name="icon">mail-send</attribute>
+        <attribute name="selection">multiple</attribute>
+      </item>
+
+      <item>
+        <attribute name="label">Delete this folder</attribute>
+        <attribute name="icon">edit-delete</attribute>
+        <attribute name="selection">folder</attribute>
+        <attribute name="task-action">control.delete</attribute>
+      </item>
+
+      <item>
+        <attribute name="label">Delete this file</attribute>
+        <attribute name="icon">edit-delete</attribute>
+        <attribute name="selection">file</attribute>
+        <attribute name="task-action">control.delete</attribute>
+      </item>
+
+      <item>
+        <attribute name="label">Delete the selected items</attribute>
+        <attribute name="icon">edit-delete</attribute>
+        <attribute name="selection">multiple</attribute>
+        <attribute name="task-action">control.delete</attribute>
       </item>
     </section>
 
-    <section>
+    <section id="other-places">
       <attribute name="label">Other Places</attribute>
 
       <item>
         <attribute name="label">My Documents</attribute>
         <attribute name="icon">folder-documents</attribute>
+        <attribute name="place">documents</attribute>
       </item>
 
       <item>
@@ -35,13 +147,14 @@
       </item>
 
       <item>
-        <attribute name="label">My Network Places</attribute>
-        <attribute name="icon">network-workgroup</attribute>
+        <attribute name="label">My Computer</attribute>
+        <attribute name="icon">computer</attribute>
+        <attribute name="place">drives</attribute>
       </item>
 
       <item>
-        <attribute name="label">My Computer</attribute>
-        <attribute name="icon">computer</attribute>
+        <attribute name="label">My Network Places</attribute>
+        <attribute name="icon">network-workgroup</attribute>
       </item>
     </section>
 

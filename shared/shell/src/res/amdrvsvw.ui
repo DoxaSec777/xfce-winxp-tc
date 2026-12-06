@@ -7,16 +7,19 @@
       <item>
         <attribute name="label">View system information</attribute>
         <attribute name="icon">computer</attribute> <!-- TEMP ICON -->
+        <attribute name="exec">sysdm.cpl</attribute>
       </item>
 
       <item>
         <attribute name="label">Add or remove programs</attribute>
         <attribute name="icon">system-software-install</attribute>
+        <attribute name="exec">appwiz.cpl</attribute>
       </item>
 
       <item>
         <attribute name="label">Change a setting</attribute>
         <attribute name="icon">preferences-other</attribute>
+        <attribute name="place">controlpanel</attribute>
       </item>
     </section>
 
@@ -29,18 +32,20 @@
       </item>
 
       <item>
+        <attribute name="label">My Documents</attribute>
+        <attribute name="icon">folder-documents</attribute>
+        <attribute name="place">documents</attribute>
+      </item>
+
+      <item>
         <attribute name="label">Shared Documents</attribute>
         <attribute name="icon">folder</attribute>
       </item>
 
       <item>
-        <attribute name="label">My Documents</attribute>
-        <attribute name="icon">folder-documents</attribute>
-      </item>
-
-      <item>
         <attribute name="label">Control Panel</attribute>
         <attribute name="icon">preferences-other</attribute>
+        <attribute name="place">controlpanel</attribute>
       </item>
     </section>
 

@@ -27,6 +27,7 @@
       <item>
         <attribute name="label">My Documents</attribute>
         <attribute name="icon">folder-documents</attribute>
+        <attribute name="place">documents</attribute>
       </item>
 
       <item>

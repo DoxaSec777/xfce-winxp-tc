@@ -5,6 +5,7 @@ bt,rt:gtk3
 bt,rt:webkitgtk
 bt,rt:wintc-comctl
 bt,rt:wintc-comgtk
+bt,rt:wintc-exec
 bt,rt:wintc-shcommon
 bt,rt:wintc-shell
 bt,rt:wintc-shellext

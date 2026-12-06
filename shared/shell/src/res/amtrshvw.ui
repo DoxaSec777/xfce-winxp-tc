@@ -23,16 +23,19 @@
       <item>
         <attribute name="label">Desktop</attribute>
         <attribute name="icon">user-desktop</attribute>
+        <attribute name="place">desktop</attribute>
       </item>
 
       <item>
         <attribute name="label">My Documents</attribute>
         <attribute name="icon">folder-documents</attribute>
+        <attribute name="place">documents</attribute>
       </item>
 
       <item>
         <attribute name="label">My Computer</attribute>
         <attribute name="icon">computer</attribute>
+        <attribute name="place">drives</attribute>
       </item>
 
       <item>

@@ -27,6 +27,7 @@ wintc_resolve_library(gtk+-3.0         GTK3           PRIVATE)
 wintc_resolve_library(webkit2gtk-4.1   WEBKITGTK      PRIVATE)
 wintc_resolve_library(wintc-comctl     WINTC_COMCTL   PRIVATE)
 wintc_resolve_library(wintc-comgtk     WINTC_COMGTK   PRIVATE)
+wintc_resolve_library(wintc-exec       WINTC_EXEC     PRIVATE)
 wintc_resolve_library(wintc-shcommon   WINTC_SHCOMMON PRIVATE)
 wintc_resolve_library(wintc-shell      WINTC_SHELL    PRIVATE)
 wintc_resolve_library(wintc-shellext   WINTC_SHELLEXT PRIVATE)
@@ -50,6 +51,8 @@ add_executable(
     src/sidebars/fldrside.h
     src/sidebars/srchside.c
     src/sidebars/srchside.h
+    src/sidebars/webclip.c
+    src/sidebars/webclip.h
     src/sidebars/webside.c
     src/sidebars/webside.h
     src/toolbar.c
@@ -81,6 +84,7 @@ target_include_directories(
     PRIVATE ${WEBKITGTK_INCLUDE_DIRS}
     PRIVATE ${WINTC_COMCTL_INCLUDE_DIRS}
     PRIVATE ${WINTC_COMGTK_INCLUDE_DIRS}
+    PRIVATE ${WINTC_EXEC_INCLUDE_DIRS}
     PRIVATE ${WINTC_SHCOMMON_INCLUDE_DIRS}
     PRIVATE ${WINTC_SHELL_INCLUDE_DIRS}
     PRIVATE ${WINTC_SHELLEXT_INCLUDE_DIRS}
@@ -96,6 +100,7 @@ target_link_directories(
     PRIVATE ${WEBKITGTK_LIBRARY_DIRS}
     PRIVATE ${WINTC_COMCTL_LIBRARY_DIRS}
     PRIVATE ${WINTC_COMGTK_LIBRARY_DIRS}
+    PRIVATE ${WINTC_EXEC_LIBRARY_DIRS}
     PRIVATE ${WINTC_SHCOMMON_LIBRARY_DIRS}
     PRIVATE ${WINTC_SHELL_LIBRARY_DIRS}
     PRIVATE ${WINTC_SHELLEXT_LIBRARY_DIRS}
@@ -111,10 +116,12 @@ target_link_libraries(
     PRIVATE ${WEBKITGTK_LIBRARIES}
     PRIVATE ${WINTC_COMCTL_LIBRARIES}
     PRIVATE ${WINTC_COMGTK_LIBRARIES}
+    PRIVATE ${WINTC_EXEC_LIBRARIES}
     PRIVATE ${WINTC_SHCOMMON_LIBRARIES}
     PRIVATE ${WINTC_SHELL_LIBRARIES}
     PRIVATE ${WINTC_SHELLEXT_LIBRARIES}
     PRIVATE ${WINTC_SHLANG_LIBRARIES}
+    PRIVATE m
 )
 
 # Installation
