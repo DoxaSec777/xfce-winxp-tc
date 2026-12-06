@@ -581,7 +581,9 @@ void wintc_shext_act_result_free(
     switch (result->result)
     {
         case WINTC_SHEXT_ACT_RESULT_FAILED:
-            g_error_free((GError*) result->data);
+            // The error may have been cleared by the handler already
+            //
+            g_clear_error((GError**) &(result->data));
             break;
 
         case WINTC_SHEXT_ACT_RESULT_NAVIGATE:

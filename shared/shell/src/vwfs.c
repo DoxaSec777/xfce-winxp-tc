@@ -9,6 +9,7 @@
 #include "../public/actions.h"
 #include "../public/dlgopenw.h"
 #include "../public/drvmon.h"
+#include "../public/fldropts.h"
 #include "../public/fsclipbd.h"
 #include "../public/fsop.h"
 #include "../public/newmenu.h"
@@ -213,6 +214,11 @@ static void on_file_monitor_changed(
 static void on_fs_operation_done(
     WinTCShFSOperation* self,
     WINTC_UNUSED(gpointer user_data)
+);
+
+static void cb_open_in_shell_window(
+    WinTCShextActResult* result,
+    gpointer             user_data
 );
 
 //
@@ -1659,20 +1665,48 @@ static void action_open(
     WinTCShViewActions* ctx     = (WinTCShViewActions*) user_data;
     WinTCShViewFS*      view_fs = WINTC_SH_VIEW_FS(ctx->view);
 
-    GList*  list_targets =
-        wintc_sh_view_fs_convert_list_hashes(
-            view_fs,
-            ctx->targets
-        );
+    // Navigating the window replaces the view, which disposes it along with
+    // this action context - so hold onto what we need here
+    //
+    GList*     targets = g_list_copy(ctx->targets);
+    GtkWindow* wnd     = ctx->wnd;
+
+    g_object_ref(view_fs);
+
+    // If a single item is being opened from within a shell window (eg.
+    // Explorer), and the user wants to browse folders in the same window,
+    // then navigate that window rather than opening a new one
+    //
+    WinTCShextActCallback callback     = NULL;
+    gpointer              user_data_cb = NULL;
+
+    if (
+        targets && !(targets->next) &&
+        WINTC_IS_ISHEXT_SHELL_WINDOW(wnd)
+    )
+    {
+        WinTCShFolderOptions* fldr_opts = wintc_sh_folder_options_new();
+
+        if (wintc_sh_folder_options_get_browse_in_same_window(fldr_opts))
+        {
+            callback     = cb_open_in_shell_window;
+            user_data_cb = wnd;
+        }
+
+        g_object_unref(fldr_opts);
+    }
 
     // Iterate over to activate the items
     //
-    for (GList* iter = list_targets; iter; iter = iter->next)
+    // NOTE: The targets are item hashes, which is what the entry map is keyed
+    //       by, so there is no need to convert them to paths here
+    //
+    for (GList* iter = targets; iter; iter = iter->next)
     {
         WinTCShextViewItem* item =
-            g_hash_table_lookup(
-                view_fs->fs_map_entries,
-                iter->data
+            wintc_sh_view_fs_get_view_item(
+                view_fs,
+                GPOINTER_TO_UINT(iter->data)
             );
 
         if (!item)
@@ -1685,12 +1719,13 @@ static void action_open(
         real_activate_item(
             view_fs,
             item,
-            NULL,
-            NULL
+            callback,
+            user_data_cb
         );
     }
 
-    g_list_foreach(list_targets, (GFunc) wintc_free_cb, NULL);
+    g_list_free(targets);
+    g_object_unref(view_fs);
 }
 
 static void action_open_with(
@@ -1859,4 +1894,40 @@ static void on_fs_operation_done(
 {
     g_list_foreach((GList*) user_data, (GFunc) wintc_free_cb, NULL);
     g_object_unref(self);
+}
+
+static void cb_open_in_shell_window(
+    WinTCShextActResult* result,
+    gpointer             user_data
+)
+{
+    GError* error = NULL;
+
+    switch (result->result)
+    {
+        case WINTC_SHEXT_ACT_RESULT_FAILED:
+            wintc_display_error_and_clear(
+                (GError**) &(result->data),
+                GTK_WINDOW(user_data)
+            );
+            break;
+
+        case WINTC_SHEXT_ACT_RESULT_NAVIGATE:
+            if (
+                !wintc_ishext_shell_window_navigate(
+                    WINTC_ISHEXT_SHELL_WINDOW(user_data),
+                    (WinTCShextPathInfo*) result->data,
+                    &error
+                )
+            )
+            {
+                wintc_display_error_and_clear(
+                    &error,
+                    GTK_WINDOW(user_data)
+                );
+            }
+            break;
+
+        default: break;
+    }
 }
