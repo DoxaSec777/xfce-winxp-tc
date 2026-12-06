@@ -30,6 +30,11 @@ WinTCShListViewBehaviour* wintc_sh_list_view_behaviour_new(
     WinTCShBrowser*   browser
 );
 
+void wintc_sh_list_view_behaviour_set_view_mode(
+    WinTCShListViewBehaviour* behaviour,
+    WinTCCtlListViewMode       mode
+);
+
 GList* wintc_sh_list_view_behaviour_get_selected_items(
     WinTCShListViewBehaviour* behaviour
 );

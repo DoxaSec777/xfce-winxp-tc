@@ -4,6 +4,7 @@
 #include <wintc/shlang.h>
 
 #include "../public/browser.h"
+#include "../public/drvmon.h"
 #include "../public/fsclipbd.h"
 #include "../public/lstvwbeh.h"
 
@@ -22,6 +23,9 @@ enum
     COLUMN_ENTRY_NAME,
     COLUMN_VIEW_HASH,
     COLUMN_ICON_NAME,
+    COLUMN_GROUP,
+    COLUMN_IS_LEAF,
+    COLUMN_DETAILS,
     N_COLUMNS
 };
 
@@ -51,7 +55,8 @@ static void wintc_sh_list_view_behaviour_insert_item(
     WinTCShextViewItem*       item
 );
 static GdkPixbuf* wintc_sh_list_view_behaviour_load_icon(
-    const gchar* icon_name
+    const gchar* icon_name,
+    gint         size
 );
 static void wintc_sh_list_view_behaviour_update_view(
     WinTCShListViewBehaviour* behaviour
@@ -138,6 +143,15 @@ static gboolean cb_reload_icon_for_row(
     GtkTreeIter*  iter,
     gpointer      user_data
 );
+static gboolean cb_load_details_for_row(
+    GtkTreeModel* model,
+    GtkTreePath*  path,
+    GtkTreeIter*  iter,
+    gpointer      user_data
+);
+static void wintc_sh_list_view_behaviour_update_details_columns(
+    WinTCShListViewBehaviour* behaviour
+);
 
 //
 // STATIC DATA
@@ -192,6 +206,7 @@ struct _WinTCShListViewBehaviour
     WinTCIShextView* current_view;
     GActionGroup*    actions;
     GtkListStore*    list_model;
+    gint             icon_size;
 
     gulong sigid_items_added;
     gulong sigid_items_removed;
@@ -251,8 +266,11 @@ static void wintc_sh_list_view_behaviour_class_init(
 }
 
 static void wintc_sh_list_view_behaviour_init(
-    WINTC_UNUSED(WinTCShListViewBehaviour* self)
-) {}
+    WinTCShListViewBehaviour* self
+)
+{
+    self->icon_size = 32;
+}
 
 //
 // CLASS VIRTUAL METHODS
@@ -285,7 +303,10 @@ static void wintc_sh_list_view_behaviour_constructed(
             GDK_TYPE_PIXBUF,
             G_TYPE_STRING,
             G_TYPE_UINT,
-            G_TYPE_STRING
+            G_TYPE_STRING,
+            G_TYPE_STRING,
+            G_TYPE_BOOLEAN,
+            G_TYPE_STRV
         );
 
     // Attach stuff to view
@@ -481,6 +502,47 @@ WinTCShListViewBehaviour* wintc_sh_list_view_behaviour_new(
     );
 }
 
+void wintc_sh_list_view_behaviour_set_view_mode(
+    WinTCShListViewBehaviour* behaviour,
+    WinTCCtlListViewMode       mode
+)
+{
+    gint size = 32;
+
+    switch (mode)
+    {
+        case WINTC_CTL_LIST_VIEW_MODE_TILE: size = 48; break;
+        case WINTC_CTL_LIST_VIEW_MODE_DETAILS:
+        case WINTC_CTL_LIST_VIEW_MODE_LIST: size = 16; break;
+        default: break;
+    }
+
+    if (mode == WINTC_CTL_LIST_VIEW_MODE_DETAILS)
+    {
+        wintc_sh_list_view_behaviour_update_details_columns(behaviour);
+        gtk_tree_model_foreach(
+            GTK_TREE_MODEL(behaviour->list_model),
+            cb_load_details_for_row,
+            behaviour
+        );
+    }
+
+    wintc_ctl_list_view_set_view_mode(
+        WINTC_CTL_LIST_VIEW(behaviour->list_view),
+        mode
+    );
+
+    if (size != behaviour->icon_size)
+    {
+        behaviour->icon_size = size;
+        gtk_tree_model_foreach(
+            GTK_TREE_MODEL(behaviour->list_model),
+            cb_reload_icon_for_row,
+            behaviour
+        );
+    }
+}
+
 GList* wintc_sh_list_view_behaviour_get_selected_items(
     WinTCShListViewBehaviour* behaviour
 )
@@ -580,7 +642,10 @@ static void wintc_sh_list_view_behaviour_insert_item(
     // Load icon
     //
     GdkPixbuf* icon =
-        wintc_sh_list_view_behaviour_load_icon(item->icon_name);
+        wintc_sh_list_view_behaviour_load_icon(
+            item->icon_name,
+            behaviour->icon_size
+        );
 
     // Update model based on if this is a new item or an existing one
     //
@@ -623,10 +688,24 @@ static void wintc_sh_list_view_behaviour_insert_item(
         COLUMN_ENTRY_NAME, item->display_name,
         COLUMN_VIEW_HASH,  item->hash,
         COLUMN_ICON_NAME,  item->icon_name,
+        COLUMN_IS_LEAF,    item->is_leaf,
+        COLUMN_DETAILS,    NULL,
+        COLUMN_GROUP,
+            wintc_ishext_view_get_item_group(
+                behaviour->current_view,
+                item->hash
+            ),
         -1
     );
 
     g_clear_object(&icon);
+
+    if (wintc_ctl_list_view_get_view_mode(WINTC_CTL_LIST_VIEW(behaviour->list_view))
+        == WINTC_CTL_LIST_VIEW_MODE_DETAILS)
+    {
+        cb_load_details_for_row(GTK_TREE_MODEL(behaviour->list_model), NULL,
+                                &iter, behaviour);
+    }
 
     // If this is a new item then focus it
     //
@@ -656,7 +735,8 @@ static void wintc_sh_list_view_behaviour_insert_item(
 }
 
 static GdkPixbuf* wintc_sh_list_view_behaviour_load_icon(
-    const gchar* icon_name
+    const gchar* icon_name,
+    gint         size
 )
 {
     // The list view will not display an item without an icon, so fall back
@@ -676,7 +756,7 @@ static GdkPixbuf* wintc_sh_list_view_behaviour_load_icon(
         gtk_icon_theme_choose_icon(
             gtk_icon_theme_get_default(),
             icon_name ? icon_names : icon_names + 1,
-            32,
+            size,
             GTK_ICON_LOOKUP_FORCE_SIZE |
             GTK_ICON_LOOKUP_FORCE_REGULAR
         );
@@ -738,6 +818,23 @@ static void wintc_sh_list_view_behaviour_update_view(
     }
 
     behaviour->current_view = g_object_ref(new_view);
+
+    // Views that sort their items into groups are shown as tiles, like XP's
+    // My Computer, everything else as large icons
+    //
+    gboolean grouped =
+        wintc_ishext_view_has_item_groups(behaviour->current_view);
+
+    wintc_sh_list_view_behaviour_set_view_mode(
+        behaviour,
+        grouped ?
+            WINTC_CTL_LIST_VIEW_MODE_TILE :
+            WINTC_CTL_LIST_VIEW_MODE_LARGE_ICON
+    );
+    wintc_ctl_list_view_set_group_column(
+        WINTC_CTL_LIST_VIEW(behaviour->list_view),
+        grouped ? COLUMN_GROUP : -1
+    );
 
     behaviour->sigid_items_added =
         g_signal_connect_object(
@@ -1400,7 +1497,7 @@ static void on_icon_theme_changed(
     gtk_tree_model_foreach(
         GTK_TREE_MODEL(behaviour->list_model),
         cb_reload_icon_for_row,
-        NULL
+        behaviour
     );
 }
 
@@ -1408,9 +1505,12 @@ static gboolean cb_reload_icon_for_row(
     GtkTreeModel* model,
     WINTC_UNUSED(GtkTreePath* path),
     GtkTreeIter*  iter,
-    WINTC_UNUSED(gpointer user_data)
+    gpointer      user_data
 )
 {
+    WinTCShListViewBehaviour* behaviour =
+        WINTC_SH_LIST_VIEW_BEHAVIOUR(user_data);
+
     GdkPixbuf* icon;
     gchar*     icon_name = NULL;
 
@@ -1421,7 +1521,11 @@ static gboolean cb_reload_icon_for_row(
         -1
     );
 
-    icon = wintc_sh_list_view_behaviour_load_icon(icon_name);
+    icon =
+        wintc_sh_list_view_behaviour_load_icon(
+            icon_name,
+            behaviour->icon_size
+        );
 
     gtk_list_store_set(
         GTK_LIST_STORE(model),
@@ -1432,6 +1536,146 @@ static gboolean cb_reload_icon_for_row(
 
     g_clear_object(&icon);
     g_free(icon_name);
+
+    return FALSE;
+}
+
+static void wintc_sh_list_view_behaviour_update_details_columns(
+    WinTCShListViewBehaviour* behaviour
+)
+{
+    static const gchar* const s_files[] = {
+        "Name", "Size", "Type", "Date Modified", NULL
+    };
+    static const gchar* const s_drives[] = {
+        "Name", "Type", "Total Size", "Free Space", "Comments", NULL
+    }; // FIXME: Localise
+
+    wintc_ctl_list_view_set_details_columns(
+        WINTC_CTL_LIST_VIEW(behaviour->list_view),
+        COLUMN_DETAILS,
+        wintc_ishext_view_has_item_groups(behaviour->current_view) ?
+            s_drives : s_files
+    );
+}
+
+static gboolean cb_load_details_for_row(
+    GtkTreeModel* model,
+    WINTC_UNUSED(GtkTreePath* path),
+    GtkTreeIter*  iter,
+    gpointer      user_data
+)
+{
+    WinTCShListViewBehaviour* behaviour =
+        WINTC_SH_LIST_VIEW_BEHAVIOUR(user_data);
+    gchar*        name    = NULL;
+    gchar*        details[5] = { NULL };
+    gboolean      is_leaf;
+    guint         hash;
+
+    gtk_tree_model_get(model, iter, COLUMN_ENTRY_NAME, &name,
+                       COLUMN_IS_LEAF, &is_leaf, COLUMN_VIEW_HASH, &hash, -1);
+
+    if (wintc_ishext_view_has_item_groups(behaviour->current_view))
+    {
+        gchar*       uri  = NULL;
+        const gchar* type = NULL;
+
+        wintc_sh_drive_monitor_get_item_details(
+            wintc_sh_drive_monitor_get(wintc_sh_browser_get_shext_host(behaviour->browser)),
+            hash, &uri, &type
+        );
+        details[0] = g_strdup(type ? type : (is_leaf ? "" : "File Folder"));
+        details[1] = g_strdup("");
+        details[2] = g_strdup("");
+
+        if (uri && g_str_has_prefix(uri, "file:"))
+        {
+            GFile* root = g_file_new_for_uri(uri);
+            GFileInfo* info = g_file_query_filesystem_info(
+                root, G_FILE_ATTRIBUTE_FILESYSTEM_SIZE "," G_FILE_ATTRIBUTE_FILESYSTEM_FREE,
+                NULL, NULL
+            );
+            const gchar* attrs[] = {
+                G_FILE_ATTRIBUTE_FILESYSTEM_SIZE, G_FILE_ATTRIBUTE_FILESYSTEM_FREE
+            };
+
+            for (guint i = 0; info && i < G_N_ELEMENTS(attrs); i++)
+            {
+                if (g_file_info_has_attribute(info, attrs[i]))
+                {
+                    g_free(details[i + 1]);
+                    details[i + 1] = g_format_size_full(
+                        g_file_info_get_attribute_uint64(info, attrs[i]),
+                        G_FORMAT_SIZE_IEC_UNITS
+                    );
+                }
+            }
+            g_clear_object(&info);
+            g_object_unref(root);
+        }
+        g_free(uri);
+    }
+    else
+    {
+        WinTCShextPathInfo location = { 0 };
+        wintc_sh_browser_get_location(behaviour->browser, &location);
+        details[0] = g_strdup("");
+        details[1] = g_strdup(is_leaf ? "File" : "File Folder");
+        details[2] = g_strdup("");
+
+        if (name && location.base_path &&
+            g_str_has_prefix(location.base_path, "file://"))
+        {
+            GFile* parent = g_file_new_for_uri(location.base_path);
+            GFile* file = g_file_get_child(parent, name);
+            GFileInfo* info = g_file_query_info(
+                file, G_FILE_ATTRIBUTE_STANDARD_SIZE ","
+                      G_FILE_ATTRIBUTE_STANDARD_FAST_CONTENT_TYPE ","
+                      G_FILE_ATTRIBUTE_TIME_MODIFIED,
+                G_FILE_QUERY_INFO_NONE, NULL, NULL
+            );
+
+            if (info)
+            {
+                const gchar* type = g_file_info_get_attribute_string(
+                    info, G_FILE_ATTRIBUTE_STANDARD_FAST_CONTENT_TYPE
+                );
+                GDateTime* modified = g_file_info_get_modification_date_time(info);
+
+                if (is_leaf && type)
+                {
+                    g_free(details[1]);
+                    details[1] = g_content_type_get_description(type);
+                }
+                if (is_leaf && g_file_info_has_attribute(info, G_FILE_ATTRIBUTE_STANDARD_SIZE))
+                {
+                    g_free(details[0]);
+                    details[0] = g_format_size_full(g_file_info_get_size(info),
+                                                    G_FORMAT_SIZE_IEC_UNITS);
+                }
+                if (modified)
+                {
+                    GDateTime* local = g_date_time_to_local(modified);
+                    g_free(details[2]);
+                    details[2] = g_date_time_format(local, "%x %H:%M");
+                    g_date_time_unref(local);
+                    g_date_time_unref(modified);
+                }
+                g_object_unref(info);
+            }
+            g_object_unref(file);
+            g_object_unref(parent);
+        }
+        wintc_shext_path_info_free_data(&location);
+    }
+
+    gtk_list_store_set(GTK_LIST_STORE(model), iter, COLUMN_DETAILS, details, -1);
+    for (guint i = 0; i < G_N_ELEMENTS(details); i++)
+    {
+        g_free(details[i]);
+    }
+    g_free(name);
 
     return FALSE;
 }

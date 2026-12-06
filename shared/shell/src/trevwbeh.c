@@ -801,6 +801,23 @@ static void wintc_sh_tree_view_behaviour_update_view(
     }
 
     g_slist_free(list_views);
+
+    // Keep the Folders tree in sync when navigation starts outside the tree.
+    // Expanding this path exposes the active branch without expanding siblings.
+    //
+    row_ref = g_hash_table_lookup(
+        behaviour->map_hash_to_row,
+        GUINT_TO_POINTER(wintc_ishext_view_get_unique_hash(current_view))
+    );
+    GtkTreePath* active_path = row_ref ?
+        gtk_tree_row_reference_get_path(row_ref) : NULL;
+    if (active_path)
+    {
+        GtkTreeView* tree_view = GTK_TREE_VIEW(behaviour->tree_view);
+        gtk_tree_view_expand_to_path(tree_view, active_path);
+        gtk_tree_view_set_cursor(tree_view, active_path, NULL, FALSE);
+        gtk_tree_path_free(active_path);
+    }
 }
 
 //
